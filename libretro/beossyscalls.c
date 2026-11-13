@@ -48,8 +48,9 @@
         newlib's stdio needs. struct stat differs between newlib and BeOS and
         is not translated yet, so fstat()/stat() give no size or times.
       - Only the stubs that stdio, malloc and process exit need are provided.
-        _stat_r, _link_r, _gettimeofday_r, _times_r, ... are
-        missing and will show up as undefined symbols when something uses them.
+        _stat_r, _link_r, _times_r, ... are missing and will show up as
+        undefined symbols when something uses them. (_gettimeofday_r, which
+        time() needs, is provided.)
       - The image search assumes libroot's image ID is below 512 (it is loaded
         at boot, so it is a small number), and skips the kernel's own
         exports by address (see libroot_symbol()).
@@ -61,6 +62,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 
 /* libroot, by name (none of these exist in newlib) */
 extern int get_image_symbol(int image, const char *name, int symbolType, void **location);
@@ -225,9 +227,7 @@ _off_t _lseek_r(struct _reent *r, int fd, _off_t offset, int whence)
     rc = fn(fd, (long long) offset, whence);
     if (rc < 0)
         return fail_from_libroot(r);
-    if (rc > 0x7fffffffLL)
-        return fail(r, EFBIG);
-    return (_off_t) rc;
+    return (_off_t) rc;         /* _off_t is 64 bits, as BeOS's off_t */
 }
 
 int _open_r(struct _reent *r, const char *path, int flags, int mode)
@@ -265,6 +265,17 @@ int _isatty_r(struct _reent *r, int fd)
         return 0;
     }
     return fn(fd) ? 1 : 0;
+}
+
+/* time() and clock sources in newlib go through here. struct timeval is BeOS's own layout
+   (4-byte time_t, see libc/sys/beos), so libroot's gettimeofday() can fill it directly. */
+int _gettimeofday_r(struct _reent *r, struct timeval *tv, void *tz)
+{
+    static int (*fn)(struct timeval *, void *);
+    LIBROOT_FN(fn, "gettimeofday");
+    if (!fn)
+        return fail(r, ENOSYS);
+    return fn(tv, tz) < 0 ? fail_from_libroot(r) : 0;
 }
 
 int _fstat_r(struct _reent *r, int fd, struct stat *st)
