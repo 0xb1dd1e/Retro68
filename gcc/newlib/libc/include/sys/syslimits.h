@@ -33,14 +33,25 @@
 #ifndef _SYS_SYSLIMITS_H_
 #define _SYS_SYSLIMITS_H_
 
+#include <sys/_types.h>   /* pulls in <machine/_types.h>, which may define __BEOS_LIMITS */
+#ifdef __BEOS_LIMITS
+#define ARG_MAX			32768
+#define NAME_MAX		  256
+#define OPEN_MAX		  128
+#endif
+
+#ifndef ARG_MAX
 #define	ARG_MAX			65536	/* max bytes for an exec function */
+#endif
 #ifndef CHILD_MAX
 #define	CHILD_MAX		   40	/* max simultaneous processes */
 #endif
 #define	LINK_MAX		32767	/* max file link count */
 #define	MAX_CANON		  255	/* max bytes in term canon input line */
 #define	MAX_INPUT		  255	/* max bytes in terminal input */
+#ifndef NAME_MAX
 #define	NAME_MAX		  255	/* max bytes in a file name */
+#endif
 #define	NGROUPS_MAX		   16	/* max supplemental group id's */
 #ifndef OPEN_MAX
 #define	OPEN_MAX		   64	/* max open files per process */

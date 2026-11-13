@@ -852,6 +852,11 @@ newlib_cflags="${newlib_cflags} -DCLOCK_PROVIDED -DMALLOC_PROVIDED -DEXIT_PROVID
 	newlib_cflags="${newlib_cflags} -DREENTRANT_SYSCALLS_PROVIDED -DMALLOC_PROVIDED"
 	newlib_cflags="${newlib_cflags} -ffunction-sections"
 	syscall_dir=syscalls
+	# libc/sys/beos holds only headers: the POSIX types and structures as BeOS R5
+	# declares them (libroot and libbe were built with those). The startup code
+	# comes from Retro68's libretro, so there is no crt0 here.
+	sys_dir=beos
+	have_crt0="no"
 	;;
   powerpc-*-macos)
 	newlib_cflags="${newlib_cflags} -DREENTRANT_SYSCALLS_PROVIDED -DMALLOC_PROVIDED"
