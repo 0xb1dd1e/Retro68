@@ -1,0 +1,8 @@
+off_t bytes: 8
+size after write: 100
+read at 25: 5, tell: 26
+read at end-10: 0
+read at 10+7: 7
+large position: hi=1 lo=0
+large position + 5: hi=1 lo=5
+back to 25: 5

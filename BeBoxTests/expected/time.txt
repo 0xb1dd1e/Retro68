@@ -1,0 +1,7 @@
+time_t bytes: 4
+clocks agree: ok
+microseconds in range: ok
+time is monotonic: ok
+fields sane: ok
+year has 4 digits: ok
+mktime round trip: ok

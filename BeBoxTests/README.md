@@ -18,6 +18,9 @@ If you only want to check that the toolchain works on your machine, read
 | `flush` | stdio is flushed at exit even without a final newline; handlers run in reverse order |
 | `cxx_basic` | C++ global constructor and destructor, virtual calls, `new`/`delete`, `new[]` |
 | `cxx_exceptions` | exceptions with stack unwinding, `std::string`, `std::vector` |
+| `abi_types` | sizes and signedness of `dev_t`, `ino_t`, `off_t`, `nlink_t`, `time_t`, ... against BeOS's headers |
+| `fseek` | `fseek`/`ftell`/`fseeko`/`ftello`, 64-bit offsets beyond 4 GiB (seek only; nothing is written there) |
+| `time` | `time()`, `gettimeofday()`, `gmtime()`, `mktime()` (4-byte `time_t`) |
 
 Not covered, because the target does not support it yet: `libbe` and GUI
 programs, shared libraries and add-ons, application packaging (see the PR

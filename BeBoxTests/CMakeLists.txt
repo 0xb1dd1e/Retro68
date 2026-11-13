@@ -59,3 +59,6 @@ add_beos_test(atexit         atexit.c)          # atexit handlers run after main
 add_beos_test(flush          flush.c)           # stdio flushed at exit, output without newline
 add_beos_test(cxx_basic      cxx_basic.cc)      # global ctor/dtor, virtual calls, new/delete
 add_beos_test(cxx_exceptions cxx_exceptions.cc) # exceptions with unwinding, std::string, std::vector
+add_beos_test(abi_types      abi_types.c)       # POSIX type sizes match BeOS's headers (dev_t, ino_t, off_t, time_t ...)
+add_beos_test(fseek          fseek.c)           # fseek/ftell/fseeko/ftello, 64-bit offsets beyond 4 GiB
+add_beos_test(time           time.c)            # time(), gettimeofday(), gmtime(), mktime()

@@ -1,0 +1,14 @@
+dev_t      4 signed
+ino_t      8 signed
+off_t      8 signed
+mode_t     4 unsigned
+nlink_t    4 signed
+uid_t      4 unsigned
+gid_t      4 unsigned
+time_t     4 signed
+clock_t    4 signed
+blkcnt_t   8 signed
+blksize_t  4 signed
+struct timeval 8
+struct timeb 12
+struct utimbuf 8
