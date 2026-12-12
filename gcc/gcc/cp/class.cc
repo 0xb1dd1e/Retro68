@@ -771,13 +771,894 @@ build_vtbl_ref (tree instance, tree idx)
   return aref;
 }
 
+/* Metrowerks places the vptr after the data members declared before the
+   class's first virtual function (the "first virtual declaration" rule).
+   Most Be classes have it at offset 0 because their virtual destructor is
+   declared before the data; BMessage declares `uint32 what` first and has
+   its vptr at 4.  The position is computed from the laid-out vfield rather
+   than from a class-name table.  */
+
+static int
+beos_mw_vfield_offset (tree type)
+{
+  tree vfield = TYPE_VFIELD (type);
+
+  if (vfield == NULL_TREE || DECL_FIELD_OFFSET (vfield) == NULL_TREE)
+    return 0;
+  return int_bit_position (vfield) / BITS_PER_UNIT;
+}
+
+int
+beos_mw_vptr_offset (tree instance_ptr)
+{
+  tree chain = TREE_TYPE (TREE_TYPE (instance_ptr));
+
+  /* Virtual bases need the Itanium vbase offsets that the translated
+     table replaces; they are not supported yet.  */
+  if (chain != NULL_TREE && CLASS_TYPE_P (chain)
+      && CLASSTYPE_VBASECLASSES (chain) != NULL)
+    return 0;
+
+  /* Walk the primary-base chain: a BMessage-derived object keeps the
+     Metrowerks vptr at offset 4 even when the static type is a base.
+     A class may have additional (secondary) bases; only the first-base
+     chain holds the Metrowerks root.  */
+  while (chain != NULL_TREE && CLASS_TYPE_P (chain))
+    {
+      tree binfo, base_binfo;
+
+      if (beos_mw_direct_base_p (chain))
+	return beos_mw_vfield_offset (chain);
+
+      binfo = TYPE_BINFO (chain);
+      if (binfo == NULL_TREE || BINFO_N_BASE_BINFOS (binfo) < 1)
+	return 0;
+      base_binfo = BINFO_BASE_BINFO (binfo, 0);
+      if (BINFO_VIRTUAL_P (base_binfo))
+	return 0;
+      chain = BINFO_TYPE (base_binfo);
+    }
+  return 0;
+}
+
+/* ---- Metrowerks vtables for GCC subclasses -------------------------- */
+
+/* Native base metadata ported from memsom/retro68-beos at 2898e5d9d1.
+   BMessage uses the declaration-order layout implemented below, with
+   `what` at 0 and its vptr at 4.
+
+   dtor_index is the destructor's slot in both ABIs.  Metrowerks and
+   Itanium both keep virtual functions in declaration order, so this is
+   simply where the destructor is declared.  It is 0 for the BArchivable
+   family (the destructor follows the constructor), 6 for BFlattenable
+   (the destructor is declared after the pure virtuals), and -1 when the
+   class has no virtual destructor at all (BEntryList under the PR3
+   headers).  */
+
+static const struct
+{
+  const char *name;
+  int offset;
+  int dtor_index;
+  /* Metrowerks slot at which a secondary base's vtable group is
+     embedded in the primary table.  group_words is the group size in
+     words (BInvoker's group is 11 words, BFile's BPositionIO group is
+     18, BDirectory's BEntryList group is 7); 0 means no group.  */
+  int group_start;
+  int group_words;
+  /* Offset of the secondary base subobject whose vptr points into the
+     embedded group (48 for BFile's BPositionIO and BDirectory's
+     BEntryList); 0 when the group vptr is left to libbe.  */
+  int secondary_offset;
+  /* Index of the secondary base's destructor in its Itanium vtable
+     (0 for BPositionIO, -1 for BEntryList, which has none).  */
+  int secondary_dtor;
+} beos_mw_direct_bases[] =
+{
+  { "BArchivable", 0, 0, 0, 0, 0, 0 },
+  { "BHandler", 0, 0, 0, 0, 0, 0 },
+  { "BLooper", 0, 0, 0, 0, 0, 0 },
+  { "BApplication", 0, 0, 0, 0, 0, 0 },
+  { "BView", 0, 0, 0, 0, 0, 0 },
+  { "BWindow", 0, 0, 0, 0, 0, 0 },
+  { "BMessage", 4, 0, 0, 0, 0, 0 },
+  { "BFlattenable", 0, 6, 0, 0, 0, 0 },
+  { "BStatable", 0, -1, 0, 0, 0, 0 },
+  { "BNode", 0, 5, 0, 0, 0, 0 },
+  { "BFile", 0, 5, 13, 18, 48, 0 },
+  { "BDirectory", 0, 5, 13, 7, 48, -1 },
+  { "BDataIO", 0, 0, 0, 0, 0, 0 },
+  { "BPositionIO", 0, 0, 0, 0, 0, 0 },
+  { "BEntryList", 0, -1, 0, 0, 0, 0 },
+  { "BTextView", 0, 0, 0, 0, 0, 0 },
+  { "BListView", 0, 0, 55, 11, 0, 0 },
+  { "BOutlineListView", 0, 0, 55, 11, 0, 0 },
+  { "BMenuBar", 0, 0, 0, 0, 0, 0 },
+  { "BControl", 0, 0, 55, 11, 0, 0 },
+  { "BButton", 0, 0, 55, 11, 0, 0 },
+  { "BMessageFilter", 0, 0, 0, 0, 0, 0 },
+  { "BMenuItem", 0, 0, 6, 11, 0, 0 },
+  { "BTextControl", 0, 0, 55, 11, 0, 0 },
+};
+
+/* Is TYPE itself one of the validated Metrowerks bases?  Such a class
+   usually has its constructors in libbe.  BFlattenable is the exception
+   (the header declares no constructor), so GCC synthesizes one; it must
+   not store an Itanium vtable reference, which does not exist on BeOS.  */
+
+int
+beos_mw_direct_base_p (tree type)
+{
+  tree name;
+  size_t i;
+
+  if (!CLASS_TYPE_P (type) || CP_TYPE_CONTEXT (type) != global_namespace)
+    return 0;
+  name = TYPE_NAME (type);
+  if (name != NULL_TREE && TREE_CODE (name) == TYPE_DECL)
+    name = DECL_NAME (name);
+  if (name == NULL_TREE || TREE_CODE (name) != IDENTIFIER_NODE)
+    return 0;
+  for (i = 0; i < sizeof (beos_mw_direct_bases)
+		  / sizeof (beos_mw_direct_bases[0]); i++)
+    if (strcmp (IDENTIFIER_POINTER (name), beos_mw_direct_bases[i].name) == 0)
+      return 1;
+  return 0;
+}
+
+/* Return the destructor slot for a class derived from a validated
+   Metrowerks base, walking the first-base chain.  GCC-only classes keep
+   0: the dispatcher never consults it for an Itanium vtable.  */
+
+static int
+beos_mw_dtor_index (tree type)
+{
+  tree chain = type;
+
+  for (;;)
+    {
+      tree binfo, base_binfo, base, name;
+      size_t i;
+
+      if (!CLASS_TYPE_P (chain) || TYPE_BINFO (chain) == NULL_TREE)
+	return 0;
+      name = TYPE_NAME (chain);
+      if (name != NULL_TREE && TREE_CODE (name) == TYPE_DECL)
+	name = DECL_NAME (name);
+      if (name != NULL_TREE && TREE_CODE (name) == IDENTIFIER_NODE)
+	{
+	  const char *cname = IDENTIFIER_POINTER (name);
+	  for (i = 0; i < sizeof (beos_mw_direct_bases)
+			  / sizeof (beos_mw_direct_bases[0]); i++)
+	    if (CP_TYPE_CONTEXT (chain) == global_namespace
+	    && strcmp (cname, beos_mw_direct_bases[i].name) == 0)
+	      return beos_mw_direct_bases[i].dtor_index;
+	}
+      binfo = TYPE_BINFO (chain);
+      if (BINFO_N_BASE_BINFOS (binfo) < 1)
+	return 0;
+      base_binfo = BINFO_BASE_BINFO (binfo, 0);
+      if (BINFO_VIRTUAL_P (base_binfo))
+	return 0;
+      base = BINFO_TYPE (base_binfo);
+      if (!CLASS_TYPE_P (base) || !COMPLETE_TYPE_P (base))
+	return 0;
+      chain = base;
+    }
+}
+
+/* Return the Metrowerks slot at which TYPE's validated base embeds a
+   secondary-base vtable group, walking the first-base chain.  A nonzero
+   result means that slots at or after group_start + 1 in the Itanium
+   vtable correspond to slots shifted by the group size (11 words) in the
+   Metrowerks table.  */
+
+static int
+beos_mw_group_start (tree type)
+{
+  tree chain = type;
+
+  for (;;)
+    {
+      tree binfo, base_binfo, base, name;
+      size_t i;
+
+      if (!CLASS_TYPE_P (chain) || TYPE_BINFO (chain) == NULL_TREE)
+	return 0;
+      name = TYPE_NAME (chain);
+      if (name != NULL_TREE && TREE_CODE (name) == TYPE_DECL)
+	name = DECL_NAME (name);
+      if (name != NULL_TREE && TREE_CODE (name) == IDENTIFIER_NODE)
+	{
+	  const char *cname = IDENTIFIER_POINTER (name);
+	  for (i = 0; i < sizeof (beos_mw_direct_bases)
+			  / sizeof (beos_mw_direct_bases[0]); i++)
+	    if (strcmp (cname, beos_mw_direct_bases[i].name) == 0)
+	      return beos_mw_direct_bases[i].group_start;
+	}
+      binfo = TYPE_BINFO (chain);
+      if (BINFO_N_BASE_BINFOS (binfo) < 1)
+	return 0;
+      base_binfo = BINFO_BASE_BINFO (binfo, 0);
+      if (BINFO_VIRTUAL_P (base_binfo))
+	return 0;
+      base = BINFO_TYPE (base_binfo);
+      if (!CLASS_TYPE_P (base) || !COMPLETE_TYPE_P (base))
+	return 0;
+      chain = base;
+    }
+}
+
+/* Return the embedded group size, in words, for TYPE's validated
+   Metrowerks base.  0 means no embedded secondary-base group.  */
+
+static int
+beos_mw_group_words (tree type)
+{
+  tree chain = type;
+
+  for (;;)
+    {
+      tree binfo, base_binfo, base, name;
+      size_t i;
+
+      if (!CLASS_TYPE_P (chain) || TYPE_BINFO (chain) == NULL_TREE)
+	return 0;
+      name = TYPE_NAME (chain);
+      if (name != NULL_TREE && TREE_CODE (name) == TYPE_DECL)
+	name = DECL_NAME (name);
+      if (name != NULL_TREE && TREE_CODE (name) == IDENTIFIER_NODE)
+	{
+	  const char *cname = IDENTIFIER_POINTER (name);
+	  for (i = 0; i < sizeof (beos_mw_direct_bases)
+			  / sizeof (beos_mw_direct_bases[0]); i++)
+	    if (strcmp (cname, beos_mw_direct_bases[i].name) == 0)
+	      return beos_mw_direct_bases[i].group_words;
+	}
+      binfo = TYPE_BINFO (chain);
+      if (BINFO_N_BASE_BINFOS (binfo) < 1)
+	return 0;
+      base_binfo = BINFO_BASE_BINFO (binfo, 0);
+      if (BINFO_VIRTUAL_P (base_binfo))
+	return 0;
+      base = BINFO_TYPE (base_binfo);
+      if (!CLASS_TYPE_P (base) || !COMPLETE_TYPE_P (base))
+	return 0;
+      chain = base;
+    }
+}
+
+/* Return the offset of the secondary subobject whose vptr points into
+   TYPE's embedded group, or 0 when it is left to libbe.  */
+
+static int
+beos_mw_secondary_offset (tree type)
+{
+  tree chain = type;
+
+  for (;;)
+    {
+      tree binfo, base_binfo, base, name;
+      size_t i;
+
+      if (!CLASS_TYPE_P (chain) || TYPE_BINFO (chain) == NULL_TREE)
+	return 0;
+      name = TYPE_NAME (chain);
+      if (name != NULL_TREE && TREE_CODE (name) == TYPE_DECL)
+	name = DECL_NAME (name);
+      if (name != NULL_TREE && TREE_CODE (name) == IDENTIFIER_NODE)
+	{
+	  const char *cname = IDENTIFIER_POINTER (name);
+	  for (i = 0; i < sizeof (beos_mw_direct_bases)
+			  / sizeof (beos_mw_direct_bases[0]); i++)
+	    if (strcmp (cname, beos_mw_direct_bases[i].name) == 0)
+	      return beos_mw_direct_bases[i].secondary_offset;
+	}
+      binfo = TYPE_BINFO (chain);
+      if (BINFO_N_BASE_BINFOS (binfo) < 1)
+	return 0;
+      base_binfo = BINFO_BASE_BINFO (binfo, 0);
+      if (BINFO_VIRTUAL_P (base_binfo))
+	return 0;
+      base = BINFO_TYPE (base_binfo);
+      if (!CLASS_TYPE_P (base) || !COMPLETE_TYPE_P (base))
+	return 0;
+      chain = base;
+    }
+}
+
+/* Return the secondary base's Itanium destructor index (0 for
+   BPositionIO, -1 for BEntryList), or 0 when there is no group.  */
+
+static int
+beos_mw_secondary_dtor (tree type)
+{
+  tree chain = type;
+
+  for (;;)
+    {
+      tree binfo, base_binfo, base, name;
+      size_t i;
+
+      if (!CLASS_TYPE_P (chain) || TYPE_BINFO (chain) == NULL_TREE)
+	return 0;
+      name = TYPE_NAME (chain);
+      if (name != NULL_TREE && TREE_CODE (name) == TYPE_DECL)
+	name = DECL_NAME (name);
+      if (name != NULL_TREE && TREE_CODE (name) == IDENTIFIER_NODE)
+	{
+	  const char *cname = IDENTIFIER_POINTER (name);
+	  for (i = 0; i < sizeof (beos_mw_direct_bases)
+			  / sizeof (beos_mw_direct_bases[0]); i++)
+	    if (strcmp (cname, beos_mw_direct_bases[i].name) == 0)
+	      return beos_mw_direct_bases[i].secondary_dtor;
+	}
+      binfo = TYPE_BINFO (chain);
+      if (BINFO_N_BASE_BINFOS (binfo) < 1)
+	return 0;
+      base_binfo = BINFO_BASE_BINFO (binfo, 0);
+      if (BINFO_VIRTUAL_P (base_binfo))
+	return 0;
+      base = BINFO_TYPE (base_binfo);
+      if (!CLASS_TYPE_P (base) || !COMPLETE_TYPE_P (base))
+	return 0;
+      chain = base;
+    }
+}
+
+/* Return a bitmask of the secondary-vtable slots overridden by the GCC
+   class.  The bit position is the GCC (Itanium) secondary vtable index;
+   stock BFile/BPositionIO/BDataIO methods leave their bit clear.  */
+
+static int
+beos_mw_secondary_mask (tree binfo)
+{
+  tree v;
+  unsigned int mask = 0;
+  int i = 0;
+
+  for (v = BINFO_VIRTUALS (binfo); v != NULL_TREE && i < 32;
+       v = TREE_CHAIN (v), i++)
+    {
+      tree fn = BV_FN (v);
+      tree context;
+
+      if (fn == NULL_TREE)
+	continue;
+      if (DECL_THUNK_P (fn))
+	fn = THUNK_TARGET (fn);
+      context = DECL_CONTEXT (fn);
+      if (context != NULL_TREE && CLASS_TYPE_P (context)
+	  && !beos_mw_direct_base_p (context))
+	mask |= 1u << i;
+    }
+  return (int) mask;
+}
+
+/* Return the binfo of the secondary base whose vptr points into
+   BINFO's embedded group (BPositionIO under BFile, BEntryList under
+   BDirectory), or NULL_TREE when BINFO has no such group.  */
+
+static tree
+beos_mw_group_binfo (tree binfo)
+{
+  tree base;
+  size_t i;
+
+  if (binfo == NULL_TREE || !CLASS_TYPE_P (BINFO_TYPE (binfo)))
+    return NULL_TREE;
+  base = BINFO_TYPE (binfo);
+  if (beos_mw_secondary_offset (base) == 0)
+    return NULL_TREE;
+  for (i = 0; i < BINFO_N_BASE_BINFOS (binfo); i++)
+    {
+      tree base_binfo = BINFO_BASE_BINFO (binfo, i);
+      tree candidate;
+
+      if (BINFO_VIRTUAL_P (base_binfo) || BINFO_PRIMARY_P (base_binfo))
+	continue;
+      candidate = BINFO_TYPE (base_binfo);
+      if (CLASS_TYPE_P (candidate) && TYPE_CONTAINS_VPTR_P (candidate))
+	return base_binfo;
+    }
+  return NULL_TREE;
+}
+
+static tree
+beos_mw_extern_vtbl (const char *cname, size_t length)
+{
+  static struct
+  {
+    const char *name;
+    tree decl;
+  } cache[8];
+  static int cache_count;
+  char *buffer;
+  tree name, type, decl;
+  int i;
+
+  for (i = 0; i < cache_count; i++)
+    if (strcmp (cname, cache[i].name) == 0)
+      return cache[i].decl;
+
+  buffer = (char *) alloca (length + 16);
+  sprintf (buffer, "__vt__%u%s", (unsigned) length, cname);
+  name = get_identifier (buffer);
+  type = build_array_type (ptr_type_node,
+			   build_index_type (size_int (127)));
+  decl = build_lang_decl (VAR_DECL, name, type);
+  DECL_CONTEXT (decl) = NULL_TREE;
+  TREE_STATIC (decl) = 1;
+  TREE_PUBLIC (decl) = 1;
+  DECL_EXTERNAL (decl) = 1;
+  TREE_USED (decl) = 1;
+  SET_DECL_ASSEMBLER_NAME (decl, name);
+
+  if (cache_count < (int) (sizeof (cache) / sizeof (cache[0])))
+    {
+      cache[cache_count].name = IDENTIFIER_POINTER (name);
+      cache[cache_count].decl = decl;
+      cache_count++;
+    }
+  return decl;
+}
+
+/* Build a NUL-terminated string literal for TYPE's plain class name.  */
+
+static tree
+beos_mw_type_name_literal (tree type)
+{
+  tree name = TYPE_NAME (type);
+  const char *text = "";
+  size_t length;
+  char *buffer;
+
+  if (name != NULL_TREE && TREE_CODE (name) == TYPE_DECL)
+    name = DECL_NAME (name);
+  if (name != NULL_TREE && TREE_CODE (name) == IDENTIFIER_NODE)
+    text = IDENTIFIER_POINTER (name);
+  length = strlen (text);
+  buffer = (char *) alloca (length + 1);
+  memcpy (buffer, text, length + 1);
+  return convert (ptr_type_node, build_string_literal (length + 1, buffer));
+}
+
+/* The immediate first base's class name, or "" if there is none.  */
+
+static tree
+beos_mw_first_base_name_literal (tree type)
+{
+  tree binfo = TYPE_BINFO (type);
+
+  if (binfo == NULL_TREE || BINFO_N_BASE_BINFOS (binfo) < 1)
+    return convert (ptr_type_node, build_string_literal (1, ""));
+  return beos_mw_type_name_literal (BINFO_TYPE (BINFO_BASE_BINFO (binfo, 0)));
+}
+
+/* Called right after GCC has installed an Itanium vptr in a constructor.
+   Translate that vtable into the Metrowerks layout at runtime.  */
+
+int
+beos_mw_install_vptr (tree addr)
+{
+  tree type, chain;
+  const char *cname = NULL;
+  size_t i, length;
+  int offset = -1;
+  int dtor_index = 0;
+  int group_start = 0;
+  int group_words = 0;
+  int secondary_offset = 0;
+  tree validated_binfo = NULL_TREE;
+  static tree install_fn;
+
+  if (!TARGET_BEOS_MW_VTABLE || processing_template_decl)
+    return 0;
+  if (!CLASS_TYPE_P (type = TREE_TYPE (TREE_TYPE (addr))))
+    return 0;
+  if (TYPE_BINFO (type) == NULL_TREE || ABSTRACT_CLASS_TYPE_P (type))
+    return 0;
+  if (CLASSTYPE_VBASECLASSES (type) != NULL)
+    return 0;
+
+  /* Walk the single-inheritance chain to a validated Metrowerks base.
+     Intermediate classes may be GCC-emitted classes from another
+     translation unit; only their Itanium vtable is needed for the
+     translation.  */
+  chain = type;
+  for (;;)
+    {
+      tree binfo, base_binfo, base, base_name;
+
+      if (!CLASS_TYPE_P (chain) || TYPE_BINFO (chain) == NULL_TREE)
+	return 0;
+      binfo = TYPE_BINFO (chain);
+      if (BINFO_N_BASE_BINFOS (binfo) < 1)
+	return 0;
+      base_binfo = BINFO_BASE_BINFO (binfo, 0);
+      if (BINFO_VIRTUAL_P (base_binfo))
+	return 0;
+      base = BINFO_TYPE (base_binfo);
+      base_name = TYPE_NAME (base);
+      if (base_name != NULL_TREE && TREE_CODE (base_name) == TYPE_DECL)
+	base_name = DECL_NAME (base_name);
+      if (base_name == NULL_TREE || TREE_CODE (base_name) != IDENTIFIER_NODE)
+	return 0;
+      cname = IDENTIFIER_POINTER (base_name);
+      for (i = 0; i < sizeof (beos_mw_direct_bases)
+		  / sizeof (beos_mw_direct_bases[0]); i++)
+	if (CP_TYPE_CONTEXT (base) == global_namespace
+	    && strcmp (cname, beos_mw_direct_bases[i].name) == 0)
+	  {
+	    offset = beos_mw_direct_bases[i].offset;
+	    dtor_index = beos_mw_direct_bases[i].dtor_index;
+	    group_start = beos_mw_direct_bases[i].group_start;
+	    group_words = beos_mw_direct_bases[i].group_words;
+	    secondary_offset = beos_mw_direct_bases[i].secondary_offset;
+	    validated_binfo = base_binfo;
+	    break;
+	  }
+      if (offset >= 0)
+	break;
+      if (!CLASS_TYPE_P (base) || !COMPLETE_TYPE_P (base))
+	return 0;
+      chain = base;
+      cname = NULL;
+    }
+
+  if (cname == NULL || (offset != 0 && offset != 4))
+    return 0;
+
+  if (install_fn == NULL_TREE)
+    {
+      tree fntype = build_function_type_list (void_type_node,
+					      ptr_type_node,
+					      ptr_type_node,
+					      ptr_type_node,
+					      integer_type_node,
+					      integer_type_node,
+					      ptr_type_node,
+					      ptr_type_node,
+					      integer_type_node,
+					      integer_type_node,
+					      integer_type_node,
+					      ptr_type_node,
+					      integer_type_node,
+					      integer_type_node,
+					      integer_type_node,
+					      NULL_TREE);
+      install_fn = build_library_fn_ptr ("__beos_mw_install_vptr", fntype,
+					 ECF_NOTHROW);
+    }
+
+  /* The Metrowerks type_info name is the plain class name.  */
+  {
+    tree type_name = TYPE_NAME (type);
+    const char *class_name = "";
+    char *buffer;
+    size_t name_length;
+    tree name_string;
+
+    if (type_name != NULL_TREE && TREE_CODE (type_name) == TYPE_DECL)
+      type_name = DECL_NAME (type_name);
+    if (type_name != NULL_TREE && TREE_CODE (type_name) == IDENTIFIER_NODE)
+      class_name = IDENTIFIER_POINTER (type_name);
+    name_length = strlen (class_name);
+    buffer = (char *) alloca (name_length + 1);
+    memcpy (buffer, class_name, name_length + 1);
+    name_string = build_string_literal (name_length + 1, buffer);
+    name_string = convert (ptr_type_node, name_string);
+
+    length = strlen (cname);
+    tree base_vt = beos_mw_extern_vtbl (cname, length);
+    tree base_addr = convert (ptr_type_node,
+			      build_fold_addr_expr (base_vt));
+    tree gcc_vt = convert (ptr_type_node,
+			   build_vtbl_address (TYPE_BINFO (type)));
+
+    tree base_name = beos_mw_first_base_name_literal (type);
+    /* BINFO_VIRTUALS lists both destructor entries, so its length is
+       the number of primary-table slots.  The runtime uses this to
+       avoid reading past the GCC vtable.  */
+    int gcc_slots = list_length (BINFO_VIRTUALS (TYPE_BINFO (type)));
+    tree secondary_vt = convert (ptr_type_node, null_pointer_node);
+    int secondary_dtor = 0;
+    int secondary_mask = 0;
+
+    /* For BFile/BDirectory, locate the secondary BPositionIO/BEntryList
+       binfo and hand its Itanium vtable and override mask to the
+       runtime.  The runtime overlays only the slots this GCC class
+       overrides; all others keep the stock MW group's adjustor thunks.  */
+    if (validated_binfo != NULL_TREE && group_words > 2)
+      {
+	tree secondary_binfo = beos_mw_group_binfo (validated_binfo);
+
+	if (secondary_binfo != NULL_TREE)
+	  {
+	    secondary_vt = convert (ptr_type_node,
+				    build_vtbl_address (secondary_binfo));
+	    secondary_dtor
+	      = beos_mw_secondary_dtor (BINFO_TYPE (validated_binfo));
+	    secondary_mask = beos_mw_secondary_mask (secondary_binfo);
+	  }
+      }
+
+    add_stmt (build_call_expr (install_fn, 14, addr, gcc_vt, base_addr,
+			       size_int (offset), size_int (dtor_index),
+			       name_string, base_name,
+			       size_int (group_start),
+			       size_int (group_words),
+			       size_int (secondary_offset),
+			       secondary_vt, size_int (secondary_dtor),
+			       size_int (secondary_mask),
+			       size_int (gcc_slots)));
+  }
+  return 1;
+}
+
+/* Find a validated Metrowerks base by walking TYPE's first-base chain,
+   including TYPE itself.  Returns the base's name and vtable properties.  */
+
+static int
+beos_mw_find_base (tree type, const char **cname, int *offset,
+		   int *dtor_index)
+{
+  tree chain = type;
+
+  for (;;)
+    {
+      tree binfo, base_binfo, base, name;
+      size_t i;
+
+      if (!CLASS_TYPE_P (chain) || TYPE_BINFO (chain) == NULL_TREE)
+	return 0;
+      name = TYPE_NAME (chain);
+      if (name != NULL_TREE && TREE_CODE (name) == TYPE_DECL)
+	name = DECL_NAME (name);
+      if (CP_TYPE_CONTEXT (chain) == global_namespace
+	  && name != NULL_TREE && TREE_CODE (name) == IDENTIFIER_NODE)
+	{
+	  const char *text = IDENTIFIER_POINTER (name);
+	  for (i = 0; i < sizeof (beos_mw_direct_bases)
+			  / sizeof (beos_mw_direct_bases[0]); i++)
+	    if (strcmp (text, beos_mw_direct_bases[i].name) == 0)
+	      {
+		*cname = text;
+		*offset = beos_mw_direct_bases[i].offset;
+		*dtor_index = beos_mw_direct_bases[i].dtor_index;
+		return 1;
+	      }
+	}
+      binfo = TYPE_BINFO (chain);
+      if (BINFO_N_BASE_BINFOS (binfo) < 1)
+	return 0;
+      base_binfo = BINFO_BASE_BINFO (binfo, 0);
+      if (BINFO_VIRTUAL_P (base_binfo))
+	return 0;
+      base = BINFO_TYPE (base_binfo);
+      if (!CLASS_TYPE_P (base) || !COMPLETE_TYPE_P (base))
+	return 0;
+      chain = base;
+    }
+}
+
+/* True when T has a virtual base that is (or derives from) a validated
+   Metrowerks base.  The translated vtable replaces the Itanium vtable
+   that carries the virtual-base offsets, so such a class cannot be
+   supported yet.  */
+
+static int
+beos_mw_has_virtual_base (tree t)
+{
+  vec<tree, va_gc> *vbases = CLASSTYPE_VBASECLASSES (t);
+
+  if (vbases == NULL)
+    return 0;
+  for (unsigned i = 0; i < vec_safe_length (vbases); i++)
+    {
+      const char *cname;
+      int offset, dtor_index;
+      tree base = BINFO_TYPE ((*vbases)[i]);
+
+      if (beos_mw_find_base (base, &cname, &offset, &dtor_index))
+	return 1;
+    }
+  return 0;
+}
+
+/* True when TYPE is, or derives along its first-base chain from, a
+   validated Metrowerks base.  Used by the typeid runtime helper.  */
+
+int
+beos_mw_rooted_class_p (tree type)
+{
+  const char *cname;
+  int offset, dtor_index;
+
+  return beos_mw_find_base (type, &cname, &offset, &dtor_index);
+}
+
+static tree
+beos_mw_install_fn (void)
+{
+  static tree fn;
+
+  if (fn == NULL_TREE)
+    {
+      tree fntype = build_function_type_list (void_type_node,
+					      ptr_type_node,
+					      ptr_type_node,
+					      ptr_type_node,
+					      integer_type_node,
+					      integer_type_node,
+					      ptr_type_node,
+					      ptr_type_node,
+					      integer_type_node,
+					      integer_type_node,
+					      integer_type_node,
+					      ptr_type_node,
+					      integer_type_node,
+					      integer_type_node,
+					      integer_type_node,
+					      NULL_TREE);
+      fn = build_library_fn_ptr ("__beos_mw_install_vptr", fntype,
+				 ECF_NOTHROW);
+    }
+  return fn;
+}
+
+/* Translate and install the vtable for a direct base subobject BINFO,
+   whose address is ADDR and whose complete object has type DERIVED.  */
+
+int
+beos_mw_install_base_vptr (tree addr, tree binfo, tree derived)
+{
+  const char *cname = NULL;
+  int offset = -1, dtor_index = 0;
+  tree base, derived_name, name_string;
+  const char *class_name = "";
+  char *buffer;
+  size_t name_length;
+  tree gcc_vt, base_vt, base_addr;
+  tree secondary_binfo, secondary_vt;
+  int secondary_dtor = 0, secondary_mask = 0;
+
+  if (!TARGET_BEOS_MW_VTABLE || processing_template_decl)
+    return 0;
+  if (binfo == NULL_TREE || BINFO_VIRTUAL_P (binfo))
+    return 0;
+  base = BINFO_TYPE (binfo);
+  if (!beos_mw_find_base (base, &cname, &offset, &dtor_index))
+    return 0;
+  if (offset != 0 && offset != 4)
+    return 0;
+
+  derived_name = TYPE_NAME (derived);
+  if (derived_name != NULL_TREE && TREE_CODE (derived_name) == TYPE_DECL)
+    derived_name = DECL_NAME (derived_name);
+  if (derived_name != NULL_TREE
+      && TREE_CODE (derived_name) == IDENTIFIER_NODE)
+    class_name = IDENTIFIER_POINTER (derived_name);
+  name_length = strlen (class_name);
+  buffer = (char *) alloca (name_length + 1);
+  memcpy (buffer, class_name, name_length + 1);
+  name_string = convert (ptr_type_node, build_string_literal (name_length + 1,
+							    buffer));
+
+  base_vt = beos_mw_extern_vtbl (cname, strlen (cname));
+  base_addr = convert (ptr_type_node, build_fold_addr_expr (base_vt));
+  gcc_vt = convert (ptr_type_node, build_vtbl_address (binfo));
+  secondary_vt = convert (ptr_type_node, null_pointer_node);
+  secondary_binfo = beos_mw_group_binfo (binfo);
+  if (secondary_binfo != NULL_TREE)
+    {
+      secondary_vt = convert (ptr_type_node,
+			      build_vtbl_address (secondary_binfo));
+      secondary_dtor = beos_mw_secondary_dtor (base);
+      secondary_mask = beos_mw_secondary_mask (secondary_binfo);
+    }
+
+  add_stmt (build_call_expr (beos_mw_install_fn (), 14, addr, gcc_vt,
+			     base_addr, size_int (offset),
+			     size_int (dtor_index), name_string,
+			     convert (ptr_type_node,
+				      build_string_literal (1, "")),
+			     size_int (beos_mw_group_start (base)),
+			     size_int (beos_mw_group_words (base)),
+			     size_int (beos_mw_secondary_offset (base)),
+			     secondary_vt, size_int (secondary_dtor),
+			     size_int (secondary_mask),
+			     size_int (list_length (BINFO_VIRTUALS (binfo)))));
+  return 1;
+}
+
+/* True when TYPE's hierarchy contains a polymorphic base that is not
+   primary.  Metrowerks and Itanium order a class's own new virtuals
+   differently around such a base's vtable, so the numeric slot is not
+   portable across the two ABIs for stock MW objects.  */
+
+static int
+beos_mw_secondary_vptr_p (tree type)
+{
+  tree binfo;
+  size_t i;
+
+  if (!CLASS_TYPE_P (type) || TYPE_BINFO (type) == NULL_TREE)
+    return 0;
+  binfo = TYPE_BINFO (type);
+  for (i = 0; i < BINFO_N_BASE_BINFOS (binfo); i++)
+    {
+      tree base_binfo = BINFO_BASE_BINFO (binfo, i);
+      tree base = BINFO_TYPE (base_binfo);
+
+      if (!BINFO_PRIMARY_P (base_binfo) && TYPE_CONTAINS_VPTR_P (base))
+	return 1;
+      if (beos_mw_secondary_vptr_p (base))
+	return 1;
+    }
+  return 0;
+}
+
 /* Given a stable object pointer INSTANCE_PTR, return an expression which
    yields a function pointer corresponding to vtable element INDEX.  */
 
 tree
-build_vfn_ref (tree instance_ptr, tree idx)
+build_vfn_ref (tree instance_ptr, tree idx, tree fn)
 {
   tree aref;
+
+  if (TARGET_BEOS_MW_VTABLE)
+    {
+      static tree slot_fn;
+
+      /* Metrowerks and Itanium vtables differ in the slot base, in the
+	 number of destructor entries and (for BMessage) in the vptr
+	 offset.  Resolve the slot from the object's vtable at runtime;
+	 the helper returns the function descriptor for both layouts.  */
+      if (slot_fn == NULL_TREE)
+	{
+	  tree fntype = build_function_type_list (ptr_type_node,
+						   ptr_type_node,
+						   integer_type_node,
+						   integer_type_node,
+						   integer_type_node,
+						   ptr_type_node,
+						   integer_type_node,
+						   integer_type_node,
+						   NULL_TREE);
+	  slot_fn = build_library_fn_ptr ("__beos_vtable_slot", fntype,
+					   ECF_LEAF | ECF_NOTHROW);
+	}
+
+      tree type = TREE_TYPE (TREE_TYPE (instance_ptr));
+      tree direct = null_pointer_node;
+      int group_start = beos_mw_group_start (type);
+      int group_words = beos_mw_group_words (type);
+      /* Itanium index of the first virtual after an embedded
+	 secondary-base group.  The group size is 11 words for BInvoker,
+	 18 for BFile's BPositionIO group and 7 for BDirectory's
+	 BEntryList group.  */
+      int group_at = group_start != 0 ? group_start + 1 : 0;
+      int group_shift = group_words != 0 ? group_words - 1 : 0;
+
+      /* For a stock Metrowerks object in a hierarchy with a secondary
+	 vptr, the slot number depends on the object's actual class.
+	 Falling back to the statically selected function keeps common
+	 BControl/BInvoker calls (SetValue, SetLabel, Invoke) working.
+	 GCC subclasses are detected at runtime by their translated-vtable
+	 signature and still use the index mapping.  */
+      if (fn != NULL_TREE && !DECL_DESTRUCTOR_P (fn)
+	  && beos_mw_secondary_vptr_p (DECL_CONTEXT (fn)))
+	direct = convert (ptr_type_node,
+			  build_fold_addr_expr (fn));
+
+      return build_call_expr (slot_fn, 7, instance_ptr,
+			      fold_convert (integer_type_node, idx),
+			      size_int (beos_mw_dtor_index (type)),
+			      size_int (beos_mw_vptr_offset (instance_ptr)),
+			      direct, size_int (group_at),
+			      size_int (group_shift));
+    }
 
   aref = build_vtbl_ref (cp_build_fold_indirect_ref (instance_ptr), idx);
 
@@ -7056,6 +7937,56 @@ include_empty_classes (record_layout_info rli)
     }
 }
 
+/* BMessage keeps `what` before its vptr in the Metrowerks layout.  GCC
+   normally puts the vptr first, which would make every `message->what`
+   read the vptr instead.  Find the last non-artificial data member
+   declared before the class's first virtual function; the Metrowerks
+   vptr goes after that member.  Metrowerks inserts the vptr after the
+   same group (a Metrowerks probe with `int a; int b; virtual ~Probe();`
+   stores its vptr at offset 8).  */
+
+static tree
+beos_mw_vptr_insert_after (tree t)
+{
+  tree method, field, first_virtual = NULL_TREE, last = NULL_TREE;
+  location_t first_loc;
+
+  if (!TARGET_BEOS_MW_VTABLE || !CLASS_TYPE_P (t)
+      || !beos_mw_direct_base_p (t))
+    return NULL_TREE;
+
+  for (method = TYPE_FIELDS (t); method; method = DECL_CHAIN (method))
+    {
+      location_t loc;
+
+      if (TREE_CODE (method) != FUNCTION_DECL || !DECL_VIRTUAL_P (method))
+	continue;
+      loc = DECL_SOURCE_LOCATION (method);
+      if (loc == UNKNOWN_LOCATION)
+	continue;
+      if (first_virtual == NULL_TREE
+	  || linemap_location_before_p (line_table, loc,
+					DECL_SOURCE_LOCATION (first_virtual)))
+	first_virtual = method;
+    }
+  if (first_virtual == NULL_TREE)
+    return NULL_TREE;
+  first_loc = DECL_SOURCE_LOCATION (first_virtual);
+
+  for (field = TYPE_FIELDS (t); field; field = DECL_CHAIN (field))
+    {
+      location_t loc;
+
+      if (TREE_CODE (field) != FIELD_DECL || DECL_ARTIFICIAL (field))
+	continue;
+      loc = DECL_SOURCE_LOCATION (field);
+      if (loc != UNKNOWN_LOCATION
+	  && linemap_location_before_p (line_table, loc, first_loc))
+	last = field;
+    }
+  return last;
+}
+
 /* Calculate the TYPE_SIZE, TYPE_ALIGN, etc for T.  Calculate
    BINFO_OFFSETs for all of the base-classes.  Position the vtable
    pointer.  Accumulate declared virtual functions on VIRTUALS_P.  */
@@ -7084,16 +8015,35 @@ layout_class_type (tree t, tree *virtuals_p)
   /* Mark all the primary bases in the hierarchy.  */
   determine_primary_bases (t);
 
+  if (TARGET_BEOS_MW_VTABLE && !processing_template_decl
+      && beos_mw_has_virtual_base (t))
+    error_at (DECL_SOURCE_LOCATION (TYPE_MAIN_DECL (t)),
+	      "virtual inheritance from a Metrowerks class is not supported");
+
   /* Create a pointer to our virtual function table.  */
   vptr = create_vtable_ptr (t, virtuals_p);
 
-  /* The vptr is always the first thing in the class.  */
+  /* The vptr is normally the first thing in the class.  Metrowerks puts
+     it after the data members declared before the first virtual
+     function, so insert it there and let the field loop lay it out in
+     declaration order.  */
   if (vptr)
     {
-      DECL_CHAIN (vptr) = TYPE_FIELDS (t);
-      TYPE_FIELDS (t) = vptr;
-      next_field = &DECL_CHAIN (vptr);
-      place_field (rli, vptr);
+      tree after_member = beos_mw_vptr_insert_after (t);
+
+      if (after_member != NULL_TREE)
+	{
+	  DECL_CHAIN (vptr) = DECL_CHAIN (after_member);
+	  DECL_CHAIN (after_member) = vptr;
+	  next_field = &DECL_CHAIN (vptr);
+	}
+      else
+	{
+	  DECL_CHAIN (vptr) = TYPE_FIELDS (t);
+	  TYPE_FIELDS (t) = vptr;
+	  next_field = &DECL_CHAIN (vptr);
+	  place_field (rli, vptr);
+	}
     }
   else
     next_field = &TYPE_FIELDS (t);

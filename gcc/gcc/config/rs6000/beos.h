@@ -39,6 +39,7 @@
 /* The experimental Metrowerks option also passes the native destructor
    flag.  Keep the normal GCC calling convention when it is disabled.  */
 #define TARGET_BEOS_MW_DTORS flag_metrowerks_abi
+#define TARGET_BEOS_MW_VTABLE flag_metrowerks_abi
 
 /* --no-check-sections  :   sections overlap on purpose!
 */
@@ -50,7 +51,8 @@
 /* TODO: add libroot to some of these, maybe replace -lc */
 #define LIB_SPEC "-lc"
 #define LIBGCC_SPEC "-lgcc -lretrocrt -lroot -lgcc"
-#define LINK_GCC_C_SEQUENCE_SPEC "--start-group -lgcc -lc -lretrocrt -lroot --end-group"
+#define LINK_GCC_C_SEQUENCE_SPEC "--start-group -lgcc -lc -lretrocrt -lroot \
+%{fmetrowerks-abi:-lretrobeosmw -lsupc++} --end-group"
 
 /* TODO: we'll need a startfile... */
 #undef STARTFILE_SPEC

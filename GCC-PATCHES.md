@@ -9,17 +9,20 @@ the destructor and calls operator delete separately. The default GCC ABI
 is unchanged. Tests cover explicit destruction, deletion and automatic
 object cleanup in `gcc/gcc/testsuite/gcc.target/powerpc/beos-mw-dtors*.C`.
 
-This is the destructor-call part of the port. The option’s existing name
-mangling remains incomplete, and native Metrowerks vtables and symbol
-translation still need integration before using it with libbe. It is not
-a complete Metrowerks interoperability mode. Its existing mangler can
-produce names beginning with a digit that the assembler rejects. The
-destructor regression tests use C-linkage wrappers to isolate call handling.
+The option also enables the vtable, layout and RTTI bridge described in
+`BEOS-MW-ABI.md`. BeOS XCOFF retains Itanium names. The driver selects the
+separate `libretrobeosmw.a` runtime only when the option is enabled.
+Native import-name translation and application validation are still pending.
 The companion host test `BeBoxTests/test_mw_destructor_flags.py` executes the
 extracted native BString destructor and checks flags `-1`, `0` and `1`.
 All three release its owned character buffer. Only `1` deallocates the
 object. It also checks that `2` deallocates, signed-halfword boundaries,
 and null objects. Free/delete calls are intercepted in PowerPC emulation.
+
+The bridge’s translated destructor slot selects the GCC complete destructor
+for non-positive signed-halfword flags and its deleting destructor for
+positive flags. This preserves the native `-1`, `0`, `1` behavior for calls
+back into GCC classes. It also applies to translated secondary-base groups.
 
 The BeBox target uses newlib as well as BeOS libroot. Newlib’s `libm.a`
 provides C99 math functions including `cexp`, `sincos`, `round`, `lround`

@@ -26,6 +26,12 @@ if(CMAKE_SYSTEM_NAME MATCHES RetroBeBox)
     # BeOS (BeBox): just the program entry point so far (see beosstart.c).
     # The C library comes from newlib or from libroot, depending on the link mode.
     add_library(retrocrt beosstart.c beoscompat.c beossyscalls.c)
+    # Kept separate so the experimental option selects the MW bridge without
+    # adding runtime code to ordinary GCC applications.
+    add_library(retrobeosmw beosmw-vtable.c beosmw-slot.c beosmw-rtti.cc)
+    target_compile_options(retrobeosmw PRIVATE -fno-exceptions
+        $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+    install(TARGETS retrobeosmw DESTINATION lib)
     # Be's start_dyn.o keeps argv_save, environ and __main_thread_id in the data
     # section, not bss, so do the same.
     set_source_files_properties(beosstart.c PROPERTIES COMPILE_OPTIONS "-fno-zero-initialized-in-bss")

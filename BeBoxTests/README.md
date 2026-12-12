@@ -10,6 +10,11 @@ If you only want to check that the toolchain works on your machine, read
 
 ## What is tested
 
+The host CMake test `BeOSMW.Runtime` covers the experimental compiler/runtime
+bridge, including primary and secondary destructor flags `-1`, `0` and `1`,
+offset-four objects, RTTI and concurrent construction. See `BEOS-MW-ABI.md`
+for build instructions and current limitations.
+
 The separate host test `test_mw_destructor_flags.py` executes the extracted
 Metrowerks `BString` destructor in Unicorn’s PowerPC emulator. Run it from
 the Retro68 root with an extracted library and its matching `.xMAP` file,

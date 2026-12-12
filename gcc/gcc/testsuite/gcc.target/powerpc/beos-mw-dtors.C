@@ -7,5 +7,5 @@
    operator delete separately.  A virtual delete selects the deleting
    destructor and passes 2.  */
 /* { dg-final { scan-tree-dump-times {Plain::~Plain \([^,\n]+, 0\);} 3 "gimple" } } */
-/* { dg-final { scan-tree-dump-times {OBJ_TYPE_REF[^\n]*\([^\n]*, 0\);} 1 "gimple" } } */
-/* { dg-final { scan-tree-dump-times {OBJ_TYPE_REF[^\n]*\([^\n]*, 2\);} 1 "gimple" } } */
+/* { dg-final { scan-tree-dump-times {_[0-9]+ \([^\n]*, 0\);} 1 "gimple" } } */
+/* { dg-final { scan-tree-dump-times {_[0-9]+ \([^\n]*, 2\);} 1 "gimple" } } */

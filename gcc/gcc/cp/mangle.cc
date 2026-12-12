@@ -830,7 +830,8 @@ write_mangled_name (const tree decl, bool top_level)
     }
   else
     {
-      if (!flag_metrowerks_abi)
+      /* BeOS keeps Itanium names in XCOFF for its symbol translator.  */
+      if (!flag_metrowerks_abi || TARGET_BEOS_MW_VTABLE)
 	write_string ("_Z");
       write_encoding (decl);
     }

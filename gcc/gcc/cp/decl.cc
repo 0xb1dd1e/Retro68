@@ -20335,7 +20335,7 @@ begin_destructor_body (void)
       /* Make all virtual function table pointers in non-virtual base
 	 classes point to CURRENT_CLASS_TYPE's virtual function
 	 tables.  */
-      initialize_vtbl_ptrs (current_class_ptr);
+      initialize_vtbl_ptrs (current_class_ptr, NULL_TREE);
       finish_compound_stmt (compound_stmt);
 
       if (flag_lifetime_dse

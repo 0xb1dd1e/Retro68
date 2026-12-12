@@ -6,3 +6,5 @@ add_executable(MakeImport MakeImport.cc PEF.h)
 target_link_libraries(MakeImport ResourceFiles Boost::filesystem)
 
 install(TARGETS MakePEF MakeImport RUNTIME DESTINATION bin)
+
+add_subdirectory(tests)

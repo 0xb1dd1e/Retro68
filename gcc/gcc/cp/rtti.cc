@@ -172,12 +172,27 @@ build_headof (tree exp)
   /* We use this a couple of times below, protect it.  */
   exp = save_expr (exp);
 
+  if (TARGET_BEOS_MW_VTABLE && beos_mw_rooted_class_p (type))
+    {
+      static tree head_fn;
+      if (!head_fn)
+	{
+	  tree fntype = build_function_type_list (ptr_type_node,
+						const_ptr_type_node,
+							integer_type_node, NULL_TREE);
+	  head_fn = build_library_fn_ptr ("__beos_mw_headof", fntype,
+					 ECF_NOTHROW);
+	}
+      return build_call_expr (head_fn, 2, exp,
+			      size_int (beos_mw_vptr_offset (exp)));
+    }
+
   /* The offset-to-top field is at index -2 from the vptr.  */
   index = build_int_cst (NULL_TREE,
 			 -2 * TARGET_VTABLE_DATA_ENTRY_DISTANCE);
 
   offset = build_vtbl_ref (cp_build_fold_indirect_ref (exp),
-                           index);
+			   index);
 
   cp_build_qualified_type (ptr_type_node,
 			   cp_type_quals (TREE_TYPE (exp)));
@@ -284,14 +299,43 @@ get_tinfo_ptr_dynamic (tree exp, tsubst_flags_t complain)
       && TYPE_POLYMORPHIC_P (type)
       && ! resolves_to_fixed_type_p (exp, 0))
     {
-      /* build reference to type_info from vtable.  */
-      tree index;
+      if (TARGET_BEOS_MW_VTABLE)
+	{
+	  /* Metrowerks vtables carry their type_info at vptr[0], not at
+	     vptr[-1].  Let the runtime distinguish translated/GCC and
+	     native MW tables and return the matching Itanium type_info. */
+	  static tree typeid_fn;
 
-      /* The RTTI information is at index -1.  */
-      index = build_int_cst (NULL_TREE,
-			     -1 * TARGET_VTABLE_DATA_ENTRY_DISTANCE);
-      t = build_vtbl_ref (exp, index);
-      t = convert (type_info_ptr_type (), t);
+	  if (typeid_fn == NULL_TREE)
+	    {
+	      tree fntype = build_function_type_list (ptr_type_node,
+						      const_ptr_type_node,
+						      integer_type_node,
+						      ptr_type_node,
+						      integer_type_node,
+						      NULL_TREE);
+	      typeid_fn = build_library_fn_ptr ("__beos_mw_typeid", fntype,
+						ECF_NOTHROW);
+	    }
+	  t = build_call_expr (typeid_fn, 4,
+			       cp_build_addr_expr (exp, complain),
+			       size_int (beos_mw_vptr_offset
+					 (cp_build_addr_expr (exp, complain))),
+			       get_tinfo_ptr (TYPE_MAIN_VARIANT (type)),
+			       size_int (beos_mw_rooted_class_p (type)));
+	  t = convert (type_info_ptr_type (), t);
+	}
+      else
+	{
+	  /* build reference to type_info from vtable.  */
+	  tree index;
+
+	  /* The RTTI information is at index -1.  */
+	  index = build_int_cst (NULL_TREE,
+				 -1 * TARGET_VTABLE_DATA_ENTRY_DISTANCE);
+	  t = build_vtbl_ref (exp, index);
+	  t = convert (type_info_ptr_type (), t);
+	}
     }
   else
     /* Otherwise return the type_info for the static type of the expr.  */
@@ -361,7 +405,7 @@ build_typeid (tree exp, tsubst_flags_t complain)
       && ! nonnull)
     {
       /* So we need to look into the vtable of the type of exp.
-         Make sure it isn't a null lvalue.  */
+	 Make sure it isn't a null lvalue.  */
       exp = cp_build_addr_expr (exp, complain);
       exp = save_expr (exp);
       cond = cp_convert (boolean_type_node, exp, complain);
@@ -709,7 +753,7 @@ build_dynamic_cast_1 (location_t loc, tree type, tree expr,
 		  && TREE_CODE (TREE_TYPE (old_expr)) == RECORD_TYPE)
 		{
 		  tree expr = throw_bad_cast ();
-                  if (complain & tf_warning)
+		  if (complain & tf_warning)
 	            warning_at (loc, 0,
 				"%<dynamic_cast<%#T>(%#D)%> can never succeed",
 				type, old_expr);
@@ -725,7 +769,7 @@ build_dynamic_cast_1 (location_t loc, tree type, tree expr,
 	      if (VAR_P (op)
 		  && TREE_CODE (TREE_TYPE (op)) == RECORD_TYPE)
 		{
-                  if (complain & tf_warning)
+		  if (complain & tf_warning)
 	            warning_at (loc, 0,
 				"%<dynamic_cast<%#T>(%#D)%> can never succeed",
 				type, op);
@@ -737,7 +781,7 @@ build_dynamic_cast_1 (location_t loc, tree type, tree expr,
 	  /* Use of dynamic_cast when -fno-rtti is prohibited.  */
 	  if (!flag_rtti)
 	    {
-              if (complain & tf_error)
+	      if (complain & tf_error)
 		error_at (loc,
 			  "%<dynamic_cast%> not permitted with %<-fno-rtti%>");
 	      return error_mark_node;
@@ -797,6 +841,92 @@ build_dynamic_cast_1 (location_t loc, tree type, tree expr,
 	  if (dcast_fn == error_mark_node)
 	    return error_mark_node;
 	  result = build_cxx_call (dcast_fn, 4, elems, complain);
+	  if (TARGET_BEOS_MW_VTABLE
+	      && beos_mw_rooted_class_p (static_type))
+	    {
+	      static tree is_fn, native_fn;
+	      tree name_string, cond, native;
+
+	      if (is_fn == NULL_TREE)
+		{
+		  tree fntype = build_function_type_list (integer_type_node,
+							  const_ptr_type_node,
+							  integer_type_node,
+							  NULL_TREE);
+		  is_fn = build_library_fn_ptr ("__beos_mw_is_translated",
+						fntype, ECF_NOTHROW);
+		}
+	      if (native_fn == NULL_TREE)
+		{
+		  tree fntype = build_function_type_list (ptr_type_node,
+							  const_ptr_type_node,
+							  integer_type_node,
+							  ptr_type_node,
+							  NULL_TREE);
+		  native_fn = build_library_fn_ptr
+		    ("__beos_mw_dynamic_cast_native", fntype, ECF_NOTHROW);
+		}
+
+	      {
+		tree type_name = TYPE_NAME (target_type);
+		const char *text = "";
+		size_t length;
+
+		if (type_name != NULL_TREE
+		    && TREE_CODE (type_name) == TYPE_DECL)
+		  type_name = DECL_NAME (type_name);
+		if (type_name != NULL_TREE
+		    && TREE_CODE (type_name) == IDENTIFIER_NODE)
+		  text = IDENTIFIER_POINTER (type_name);
+		length = strlen (text);
+		{
+		  char *buffer = (char *) alloca (length + 1);
+		  memcpy (buffer, text, length + 1);
+		  name_string = convert (ptr_type_node,
+					 build_string_literal (length + 1,
+							       buffer));
+		}
+	      }
+
+	      {
+		int vptr_offset = beos_mw_vptr_offset (expr1);
+		tree translated = result;
+
+		/* BMessage keeps its vptr at 4.  Itanium __dynamic_cast
+		   always reads vptr[0], so shift the pointer for the call
+		   and undo the shift on the result.  */
+		if (vptr_offset != 0)
+		  {
+		    tree shifted, args[4];
+
+		    shifted = build2 (POINTER_PLUS_EXPR, ptr_type_node,
+				      convert (ptr_type_node, expr1),
+				      size_int (vptr_offset));
+		    args[0] = shifted;
+		    args[1] = td3;
+		    args[2] = td2;
+		    args[3] = boff;
+		    translated = build_cxx_call (dcast_fn, 4, args, complain);
+		    /* A failed cast must remain null.  Evaluate the
+		       runtime cast once before adjusting a successful result.  */
+		    translated = save_expr (translated);
+		    tree adjusted = build2 (POINTER_PLUS_EXPR, ptr_type_node,
+					    convert (ptr_type_node, translated),
+					    size_int (-vptr_offset));
+		    translated = build_if_nonnull (translated, adjusted,
+						   complain);
+		  }
+
+		cond = build_call_expr (is_fn, 2, expr1,
+					size_int (vptr_offset));
+		native = build_call_expr (native_fn, 3, expr1,
+					  size_int (vptr_offset),
+					  name_string);
+		result = build3 (COND_EXPR, ptr_type_node, cond,
+				 translated, native);
+	      }
+	    }
+
 	  SET_EXPR_LOCATION (result, loc);
 
 	  if (tc == REFERENCE_TYPE)

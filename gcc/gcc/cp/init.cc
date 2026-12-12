@@ -89,6 +89,21 @@ finish_init_stmts (bool is_global, tree stmt_expr, tree compound_stmt)
 
 /* Constructors */
 
+/* BInvoker is a secondary Metrowerks base whose vptr is already set
+   correctly by the libbe base constructor.  GCC's initialize_vtbl_ptrs
+   would overwrite it with an Itanium table; leave it alone.  */
+
+static int
+beos_mw_is_binvoker_binfo (tree binfo)
+{
+  tree name = TYPE_NAME (BINFO_TYPE (binfo));
+
+  if (name != NULL_TREE && TREE_CODE (name) == TYPE_DECL)
+    name = DECL_NAME (name);
+  return name != NULL_TREE && TREE_CODE (name) == IDENTIFIER_NODE
+	 && strcmp (IDENTIFIER_POINTER (name), "BInvoker") == 0;
+}
+
 /* Called from initialize_vtbl_ptrs via dfs_walk.  BINFO is the base
    which we want to initialize the vtable pointer for, DATA is
    TREE_LIST whose TREE_VALUE is the this ptr expression.  */
@@ -96,6 +111,17 @@ finish_init_stmts (bool is_global, tree stmt_expr, tree compound_stmt)
 static tree
 dfs_initialize_vtbl_ptrs (tree binfo, void *data)
 {
+  /* BINFO is skipped when its vptr is about to be replaced by the
+     Metrowerks table (or when storing it would clobber BMessage's
+     `what`).  Continue into its bases: secondary bases still need
+     their own vptrs.  */
+  if (binfo == TREE_PURPOSE ((tree) data))
+    return NULL_TREE;
+
+  if (TARGET_BEOS_MW_VTABLE && !BINFO_PRIMARY_P (binfo)
+      && beos_mw_is_binvoker_binfo (binfo))
+    return NULL_TREE;
+
   if (!TYPE_CONTAINS_VPTR_P (BINFO_TYPE (binfo)))
     return dfs_skip_bases;
 
@@ -116,13 +142,13 @@ dfs_initialize_vtbl_ptrs (tree binfo, void *data)
    ADDR.  */
 
 void
-initialize_vtbl_ptrs (tree addr)
+initialize_vtbl_ptrs (tree addr, tree skip)
 {
   tree list;
   tree type;
 
   type = TREE_TYPE (TREE_TYPE (addr));
-  list = build_tree_list (type, addr);
+  list = build_tree_list (skip, addr);
 
   /* Walk through the hierarchy, initializing the vptr in each base
      class.  We do these in pre-order because we can't find the virtual
@@ -1630,8 +1656,55 @@ emit_mem_initializers (tree mem_inits)
     }
   in_base_initializer = 0;
 
-  /* Initialize the vptrs.  */
-  initialize_vtbl_ptrs (current_class_ptr);
+  /* Initialize the vptrs.  Metrowerks-rooted classes install a
+     translated table at the primary vptr.  For BMessage (vptr at 4),
+     GCC's root vptr at offset 0 must not be stored because it would
+     clobber `what`; secondary base vptrs are still initialized.  */
+  if (TARGET_BEOS_MW_VTABLE && !processing_template_decl
+      && beos_mw_direct_base_p (TREE_TYPE (TREE_TYPE (current_class_ptr))))
+    {
+      /* A validated Metrowerks base constructing itself.  It has no
+	 Itanium vtable on BeOS; the derived constructor installs the
+	 translated one.  This matters for BFlattenable, whose header
+	 declares no constructor and makes GCC synthesize this one.  */
+    }
+  else if (TARGET_BEOS_MW_VTABLE && !processing_template_decl
+      && !ABSTRACT_CLASS_TYPE_P (TREE_TYPE (TREE_TYPE (current_class_ptr)))
+      && beos_mw_vptr_offset (current_class_ptr) == 4)
+    {
+      initialize_vtbl_ptrs (current_class_ptr,
+			    TYPE_BINFO (TREE_TYPE
+					(TREE_TYPE (current_class_ptr))));
+      beos_mw_install_vptr (current_class_ptr);
+    }
+  else
+    {
+      initialize_vtbl_ptrs (current_class_ptr, NULL_TREE);
+      if (TARGET_BEOS_MW_VTABLE)
+	beos_mw_install_vptr (current_class_ptr);
+    }
+
+  /* Secondary Metrowerks bases have their own vptr and need their own
+     translated table.  The primary base is handled above.  */
+  if (TARGET_BEOS_MW_VTABLE && !processing_template_decl)
+    {
+      tree binfo = TYPE_BINFO (current_class_type);
+
+      if (binfo != NULL_TREE)
+	for (size_t i = 1; i < BINFO_N_BASE_BINFOS (binfo); i++)
+	  {
+	    tree base_binfo = BINFO_BASE_BINFO (binfo, i);
+	    tree base_addr;
+
+	    if (BINFO_VIRTUAL_P (base_binfo))
+	      continue;
+	    base_addr = build_base_path (PLUS_EXPR, current_class_ptr,
+					 base_binfo, 1,
+					 tf_warning_or_error);
+	    beos_mw_install_base_vptr (base_addr, base_binfo,
+				       current_class_type);
+	  }
+    }
 
   /* Initialize the data members.  */
   while (mem_inits)

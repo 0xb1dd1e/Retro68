@@ -22,6 +22,9 @@ along with GCC; see the file COPYING3.  If not see
 #define GCC_CP_TREE_H
 
 #include "tm.h"
+#ifndef TARGET_BEOS_MW_VTABLE
+#define TARGET_BEOS_MW_VTABLE 0
+#endif
 #include "hard-reg-set.h"
 #include "function.h"
 #include "tristate.h"
@@ -7385,7 +7388,12 @@ extern tree convert_to_base			(tree, tree, bool, bool,
 extern tree convert_to_base_statically		(tree, tree);
 extern bool is_empty_base_ref			(tree);
 extern tree build_vtbl_ref			(tree, tree);
-extern tree build_vfn_ref			(tree, tree);
+extern tree build_vfn_ref                        (tree, tree, tree);
+extern int beos_mw_vptr_offset                    (tree);
+extern int beos_mw_install_vptr                   (tree);
+extern int beos_mw_install_base_vptr              (tree, tree, tree);
+extern int beos_mw_direct_base_p                  (tree);
+extern int beos_mw_rooted_class_p                 (tree);
 extern tree get_vtable_decl			(tree, int);
 extern bool object_parms_correspond		(tree, tree, tree);
 extern bool iobj_parm_corresponds_to		(tree, tree, tree);
@@ -7852,7 +7860,7 @@ extern tree build_vec_delete			(location_t, tree, tree,
 						 special_function_kind, int,
 						 tsubst_flags_t);
 extern tree create_temporary_var		(tree);
-extern void initialize_vtbl_ptrs		(tree);
+extern void initialize_vtbl_ptrs                (tree, tree);
 extern tree scalar_constant_value		(tree);
 extern tree decl_constant_value			(tree, bool);
 extern tree decl_really_constant_value		(tree, bool = true);

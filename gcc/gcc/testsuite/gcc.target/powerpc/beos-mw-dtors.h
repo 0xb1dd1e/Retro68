@@ -1,7 +1,7 @@
 struct Plain { ~Plain (); };
 struct Virtual { virtual ~Virtual (); };
 
-/* Avoid the option's existing incomplete mangling of the test wrappers.  */
+/* Keep the call tests independent of symbol mangling.  */
 extern "C" {
 void destroy_plain (Plain *p) { p->~Plain (); }
 void delete_plain (Plain *p) { delete p; }
