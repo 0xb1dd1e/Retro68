@@ -15,6 +15,8 @@
 struct BMessage { virtual ~BMessage() {} };
 struct MessageChild : BMessage {};
 struct MessageSibling : BMessage {};
+struct MessageInterface { virtual ~MessageInterface() {} };
+struct MessageMultiple : BMessage, MessageInterface {};
 
 __attribute__((noinline)) static MessageChild *child_cast(BMessage *object)
 {
@@ -24,6 +26,16 @@ __attribute__((noinline)) static MessageChild *child_cast(BMessage *object)
 __attribute__((noinline)) static MessageSibling *sibling_cast(BMessage *object)
 {
     return dynamic_cast<MessageSibling *>(object);
+}
+
+__attribute__((noinline)) static MessageInterface *secondary_cast(BMessage *object)
+{
+    return dynamic_cast<MessageInterface *>(object);
+}
+
+__attribute__((noinline)) static MessageMultiple *complete_cast(MessageInterface *object)
+{
+    return dynamic_cast<MessageMultiple *>(object);
 }
 
 extern "C" {
@@ -124,6 +136,18 @@ static void native_rtti()
     static const Type base = {"BMessage", 0};
     static const Base bases[] = {{&base, 16}, {0, 0}};
     static const Type child = {"NativeChild", bases};
+    static const Type left = {"NativeLeft", 0};
+    static const Type right = {"NativeRight", 0};
+    static const Base multiple_bases[] = {{&left, 0}, {&right, 24}, {0, 0}};
+    static const Type multiple = {"NativeMultiple", multiple_bases};
+    static const Type common = {"NativeCommon", 0};
+    static const Base left_common_bases[] = {{&common, 0}, {0, 0}};
+    static const Base right_common_bases[] = {{&common, 0}, {0, 0}};
+    static const Type common_left = {"NativeCommonLeft", left_common_bases};
+    static const Type common_right = {"NativeCommonRight", right_common_bases};
+    static const Base ambiguous_bases[] = {
+        {&common_left, 0}, {&common_right, 24}, {0, 0}};
+    static const Type ambiguous = {"NativeAmbiguous", ambiguous_bases};
     // Large prefix values identify a native table in the slot resolver.
     static void *table[] = {0, (void *)0x20000, 0, (void *)&child,
                            (void *)(intptr_t)-16, (void *)method};
@@ -140,6 +164,28 @@ static void native_rtti()
     assert(__beos_vtable_slot(object, 0, -1, 0, 0, 0, 0) == (void *)method);
     assert(__beos_vtable_slot(object, 0, -1, 0, (void *)0x1234, 0, 0)
            == (void *)0x1234);
+
+    alignas(void *) unsigned char multiple_object[64] = {};
+    static void *multiple_table[] = {
+        0, (void *)0x20000, 0, (void *)&multiple,
+        (void *)(intptr_t)-24, (void *)method};
+    void *secondary = multiple_object + 24;
+    void **secondary_vptr = multiple_table + 3;
+    memcpy(secondary, &secondary_vptr, sizeof(secondary_vptr));
+    assert(__beos_mw_headof(secondary, 0) == multiple_object);
+    assert(__beos_mw_dynamic_cast_native(secondary, 0, "NativeMultiple")
+           == multiple_object);
+    assert(__beos_mw_dynamic_cast_native(secondary, 0, "NativeLeft")
+           == multiple_object);
+    assert(__beos_mw_dynamic_cast_native(secondary, 0, "NativeRight")
+           == secondary);
+
+    static void *ambiguous_table[] = {
+        0, (void *)0x20000, 0, (void *)&ambiguous,
+        (void *)(intptr_t)-24, (void *)method};
+    secondary_vptr = ambiguous_table + 3;
+    memcpy(secondary, &secondary_vptr, sizeof(secondary_vptr));
+    assert(__beos_mw_dynamic_cast_native(secondary, 0, "NativeCommon") == 0);
 }
 
 static void late_and_absent_destructors()
@@ -199,6 +245,17 @@ static void translated_dynamic_cast()
     assert(sibling_cast(&object) == 0);
     assert(__beos_mw_typeid(&object, 0, 0, 1) == &typeid(MessageChild));
     memcpy(static_cast<void *>(&object), &original, sizeof(original));
+
+    MessageMultiple multiple;
+    void **multiple_original;
+    memcpy(&multiple_original, &multiple, sizeof(multiple_original));
+    __beos_mw_install_vptr(&multiple, multiple_original, native, 0, 0,
+                          "MessageMultiple", "BMessage", 0, 0, 0, 0, 0, 0, 2);
+    MessageInterface *secondary = secondary_cast(&multiple);
+    assert(secondary == static_cast<MessageInterface *>(&multiple));
+    assert(complete_cast(secondary) == &multiple);
+    memcpy(static_cast<void *>(&multiple), &multiple_original,
+           sizeof(multiple_original));
 }
 
 int main()

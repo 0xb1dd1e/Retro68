@@ -150,30 +150,40 @@ struct mw_rtti
 	const mw_rtti_base *bases;
 };
 
-static bool
+/* Return 0 for no match, 1 for one distinct subobject, and 2 for
+   ambiguous offsets.  A base subobject can appear on more than one path,
+   so equal offsets count once. */
+static int
 mw_find_base(const mw_rtti *type, const char *target, long *offset,
 	int depth)
 {
 	if (type == 0 || depth > 32)
-		return false;
+		return 0;
+	int matches = 0;
 	if (type->name != 0 && strcmp(type->name, target) == 0)
 	{
 		*offset = 0;
-		return true;
+		matches = 1;
 	}
 	for (const mw_rtti_base *base = type->bases;
 	     base != 0 && base->type != 0; base++)
 	{
 		long within;
-
-		if (mw_find_base((const mw_rtti *) base->type, target, &within,
-				 depth + 1))
+		int found = mw_find_base((const mw_rtti *) base->type, target,
+					 &within, depth + 1);
+		if (found != 0)
 		{
-			*offset = base->offset + within;
-			return true;
+			long candidate = base->offset + within;
+			if (matches == 0)
+			{
+				*offset = candidate;
+				matches = found;
+			}
+			else if (*offset != candidate || found > 1)
+				matches = 2;
 		}
 	}
-	return false;
+	return matches;
 }
 
 extern "C" int
@@ -202,7 +212,7 @@ extern "C" void *
 __beos_mw_dynamic_cast_native(const void *object, int vptr_offset,
 	const char *target_name)
 {
-	if (object == 0)
+	if (object == 0 || target_name == 0)
 		return 0;
 
 	void *const *vptr;
@@ -211,7 +221,7 @@ __beos_mw_dynamic_cast_native(const void *object, int vptr_offset,
 	long whole_offset = ((const long *) vptr)[1];
 	long target_offset;
 
-	if (!mw_find_base(dynamic_type, target_name, &target_offset, 0))
+	if (mw_find_base(dynamic_type, target_name, &target_offset, 0) != 1)
 		return 0;
 
 	return (void *) ((char *) object + whole_offset + target_offset);

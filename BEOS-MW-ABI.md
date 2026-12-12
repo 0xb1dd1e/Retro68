@@ -63,7 +63,11 @@ The host CMake test `BeOSMW.Runtime` exercises table translation, cache reuse,
 ordinary GCC slot lookup, native RTTI/base offsets, offset-four objects,
 primary and secondary destructor dispatch, signed flags and concurrent
 construction. It also runs real host C++ dynamic_cast against a translated
-single-inheritance table and the bridge’s constant RTTI records.
+single-inheritance table, cross-casts between primary and secondary bases of a
+translated GCC class, and synthetic native multiple-inheritance metadata. The
+native fixture covers casts from a secondary subobject to the complete object
+and sibling bases, and rejects an ambiguous duplicate base at distinct
+offsets.
 
 ```sh
 cmake --build HOST_BUILD --target BeOSMWRuntimeTest
@@ -113,22 +117,23 @@ cross-image directions in the emulator: the main image caught an add-on throw,
 and the add-on caught a main-image throw. During diagnosis, the scratch GCC
 build was found to have a stale `md-unwind-support.h` symlink to `no-unwind.h`;
 after correcting it, the rebuilt unwinder included the BeOS TOC restoration
-hook and the staged cross-image test exited with status 0. The recognized
-base-class metadata comes from the upstream R5 implementation and needs
-verification against our headers and binaries before relying on its full
-class coverage.
+hook and the staged cross-image test exited with status 0. A follow-up
+unload/reload run also passed: each unload returned `B_OK`, the main image
+caught after the first unload, and the reloaded add-on self-caught and crossed
+exceptions in both directions.
 
 Virtual inheritance from recognized native bases is rejected. The bridge
 therefore does not implement negative-flag virtual-base destruction rules.
-Its Itanium RTTI records model the primary single-inheritance hierarchy. They do
-not yet describe every secondary base of multiply inherited native classes.
-Successful native and translated multiple-inheritance casts need additional
-coverage. The current native name/base-list walker does not implement the
-full C++ ambiguity and access rules.
-
-Full native secondary-base RTTI coverage remains unvalidated. Hardware
-qualification is pending; the emulator does not establish physical BeBox
-behavior.
+Native RTTI walking now examines all listed base paths, computes secondary-base
+offsets, and rejects duplicate target subobjects at distinct offsets. The
+host fixtures cover that behavior, but do not establish that every R5 native
+class exposes metadata in this exact layout. The walker does not interpret
+base access metadata. An emulator test against the real `BFile` hierarchy
+passed casts from its secondary `BPositionIO` subobject to `BNode`,
+`BStatable`, and `BFile`, plus the sibling-base and complete-object casts. It
+used the scratch compiler built from this source tree: the installed compiler
+was stale and emitted native C++ import names the rewriter could not map.
+Physical BeBox qualification remains pending.
 
 ## Provenance
 

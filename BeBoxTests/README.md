@@ -55,6 +55,12 @@ and run a small `BApplication` with a `BWindow` and `BView`; see
 Shared-image lifecycle and cross-image exception handling remain experimental
 and are tracked separately from this default-ABI suite.
 
+The manual experimental emulator fixtures in `src/` include
+`mw_native_secondary_rtti.cpp` (native `BFile` secondary-base casts) and
+`mw_exceptions_cross.cpp` (cross-image exceptions through add-on unload/reload).
+They are not registered in the default `ctest` suite; build them with the
+experimental workflow described in `tools/README.md`.
+
 ## What you need
 
 1. **The toolchain, built with BeBox support**, and its `bin` directory on your `PATH`:

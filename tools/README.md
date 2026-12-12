@@ -56,11 +56,17 @@ installed target toolchain, matching GCC build tree, `libretrobeosinit` build
 directory, MakePEF, MakeImport and a new output directory. Link an experimental
 image with `-L<output-directory> -lunwind`, and place `libunwind.so` in
 `/boot/home/config/lib` when running on R5. `mw_exceptions_addon.cpp` and
-`mw_exceptions_cross.cpp` exercise self-catch and both cross-image directions.
+`mw_exceptions_cross.cpp` exercise self-catch, both cross-image directions,
+and add-on unload/reload with another round of throws and catches.
 Link both test images with the unwind import and static C++ runtime in a group,
 for example `-L<output-directory> -Wl,--start-group -lunwind -lstdc++
 -Wl,--end-group`; the main image's unwind references come from `libstdc++`.
-The BeBox emulator test results are recorded in `BEOS-MW-ABI.md`.
+The BeBox emulator test results are recorded in `BEOS-MW-ABI.md`. When using
+a scratch GCC build, pass its `gcc/xg++` with `--compiler` and its `gcc/`
+directory with `--compiler-prefix`; an installed compiler from an older
+Retro68 revision can emit names the import rewriter cannot translate. If that
+compiler's link specs do not include the bridge libraries, add
+`-lretrobeosmw -lsupc++` to the link group explicitly.
 
 `mw-rewrite.py` accepts one XCOFF object, an output path, and an explicit
 signature database:
