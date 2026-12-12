@@ -1,5 +1,21 @@
 # GCC Patches for Retro68
 
+On BeOS, the experimental `-fmetrowerks-abi` option passes the Metrowerks
+hidden destructor flag, adapted from memsom’s `retro68-beos` commits
+`29a5c98c2007231beedc6034c178e4254db49225` and
+`7e2474ac19076cf8583b3180680cbe95a44b9cad`. Ordinary destruction passes 0.
+A virtual deleting destructor receives 2. A nonvirtual delete passes 0 to
+the destructor and calls operator delete separately. The default GCC ABI
+is unchanged. Tests cover explicit destruction, deletion and automatic
+object cleanup in `gcc/gcc/testsuite/gcc.target/powerpc/beos-mw-dtors*.C`.
+
+This is the destructor-call part of the port. The option’s existing name
+mangling remains incomplete, and native Metrowerks vtables and symbol
+translation still need integration before using it with libbe. It is not
+a complete Metrowerks interoperability mode. Its existing mangler can
+produce names beginning with a digit that the assembler rejects. The
+destructor regression tests use C-linkage wrappers to isolate call handling.
+
 The BeBox target uses newlib as well as BeOS libroot. Newlib’s `libm.a`
 provides C99 math functions including `cexp`, `sincos`, `round`, `lround`
 and `lrint`. Link programs that use these functions with `-lm`. GCC can

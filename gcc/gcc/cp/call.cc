@@ -47,6 +47,10 @@ along with GCC; see the file COPYING3.  If not see
 #include "tree-pretty-print-markup.h"
 #include "contracts.h" // maybe_contract_wrap_call
 
+#ifndef TARGET_BEOS_MW_DTORS
+#define TARGET_BEOS_MW_DTORS 0
+#endif
+
 /* The various kinds of conversion.  */
 
 enum conversion_kind {
@@ -380,6 +384,24 @@ build_call_a (tree function, int n, tree *argarray)
 
   function = build_call_array_loc (input_location,
 				   result_type, function, n, argarray);
+
+  /* Adapted from memsom/retro68-beos commits 29a5c98c20 and 7e2474ac19.
+     Metrowerks destructors take a hidden argument after this, with 0 for
+     destruction and 2 for destruction followed by deallocation.  */
+  if (TARGET_BEOS_MW_DTORS)
+    {
+      tree callee = get_callee_fndecl (function);
+      if (callee && DECL_DESTRUCTOR_P (callee))
+	{
+	  tree *args = XALLOCAVEC (tree, n + 1);
+	  for (i = 0; i < n; ++i)
+	    args[i] = CALL_EXPR_ARG (function, i);
+	  args[n] = (DECL_NAME (callee) == deleting_dtor_identifier
+		     ? integer_two_node : integer_zero_node);
+	  function = build_call_array_loc (input_location, result_type,
+					  CALL_EXPR_FN (function), n + 1, args);
+	}
+    }
   set_flags_from_callee (function);
 
   decl = get_callee_fndecl (function);
@@ -11035,6 +11057,9 @@ build_over_call (struct z_candidate *cand, int flags, tsubst_flags_t complain)
       && DECL_BUILT_IN_CLASS (fn) == BUILT_IN_NORMAL)
     maybe_warn_class_memaccess (input_location, fn, args);
 
+  tree mw_dtor = (TARGET_BEOS_MW_DTORS && DECL_DESTRUCTOR_P (fn)
+		  ? fn : NULL_TREE);
+
   if (DECL_VINDEX (fn) && (flags & LOOKUP_NONVIRTUAL) == 0)
     {
       tree t;
@@ -11050,6 +11075,19 @@ build_over_call (struct z_candidate *cand, int flags, tsubst_flags_t complain)
       t = build_pointer_type (TREE_TYPE (fn));
       fn = build_vfn_ref (argarray[0], DECL_VINDEX (fn));
       TREE_TYPE (fn) = t;
+
+      /* The indirect call has lost its destructor declaration by the
+	 time it reaches build_call_a.  Supply the flag here.  */
+      if (mw_dtor)
+	{
+	  tree *args = XALLOCAVEC (tree, nargs + 1);
+	  for (int i = 0; i < nargs; ++i)
+	    args[i] = argarray[i];
+	  args[nargs] = (DECL_NAME (mw_dtor) == deleting_dtor_identifier
+			 ? integer_two_node : integer_zero_node);
+	  argarray = args;
+	  ++nargs;
+	}
     }
   else
     {

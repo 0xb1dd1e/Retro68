@@ -36,6 +36,10 @@
     }                                     \
   while (0)
 
+/* The experimental Metrowerks option also passes the native destructor
+   flag.  Keep the normal GCC calling convention when it is disabled.  */
+#define TARGET_BEOS_MW_DTORS flag_metrowerks_abi
+
 /* --no-check-sections  :   sections overlap on purpose!
 */
 
