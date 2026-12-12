@@ -6,6 +6,8 @@
 #include <vector>
 #include <string>
 #include <algorithm>
+#include <cstring>
+#include <stdexcept>
 
 #include <sys/types.h>
 #include <sys/mman.h>
@@ -185,83 +187,91 @@ static void WriteImportStub(const vector< pair<string, uint8_t> >& exportedSymbo
 
 void MakeImportLibrary(char *pefptr, size_t pefsize, fs::path dest, fs::path tmpdir)
 {
-    PEFContainerHeader *containerHeader = (PEFContainerHeader*) pefptr;
-    eswap(containerHeader);
+    // Read copies so unaligned input and repeated reads are safe.
+    auto requireRange = [](size_t offset, size_t length, size_t size) {
+        if (offset > size || length > size - offset)
+            throw std::runtime_error("Invalid PEF export table range");
+    };
+    requireRange(0, sizeof(PEFContainerHeader), pefsize);
+    PEFContainerHeader containerHeader;
+    memcpy(&containerHeader, pefptr, sizeof(containerHeader));
+    eswap(&containerHeader);
+    if (containerHeader.tag1 != 'Joy!' || containerHeader.tag2 != 'peff')
+        throw std::runtime_error("Invalid PEF signature");
 
-    assert(containerHeader->tag1 == 'Joy!');
-    assert(containerHeader->tag2 == 'peff');
-
-    PEFSectionHeader *sectionHeaders
-        = (PEFSectionHeader*) (pefptr + kPEFFirstSectionHeaderOffset);
-
-    PEFSectionHeader *loaderHeader = NULL;
-    uint16_t n = containerHeader->sectionCount;
-    for(uint16_t i=0; i < n; i++)
+    requireRange(kPEFFirstSectionHeaderOffset,
+                 size_t(containerHeader.sectionCount) * sizeof(PEFSectionHeader),
+                 pefsize);
+    PEFSectionHeader loaderHeader = {};
+    bool foundLoader = false;
+    for (uint16_t i = 0; i < containerHeader.sectionCount; ++i)
     {
-        eswap(&sectionHeaders[i]);
-        if(sectionHeaders[i].sectionKind == kPEFLoaderSection)
-            loaderHeader = &sectionHeaders[i];
-    }
-
-    PEFLoaderInfoHeader *loaderInfoHeader
-        = (PEFLoaderInfoHeader*) (pefptr + loaderHeader->containerOffset);
-    eswap(loaderInfoHeader);
-    
-    uint32_t hashTableSize = 1;
-    uint32_t hashTablePower = loaderInfoHeader->exportHashTablePower;
-    while(hashTablePower--)
-        hashTableSize *= 2;
-    
-    uint32_t nSymbols = loaderInfoHeader->exportedSymbolCount;
-    
-    const char *symbols    /* use char pointer to avoid packing issues */
-        =    (pefptr    + loaderHeader->containerOffset
-                    + loaderInfoHeader->exportHashOffset
-                    + hashTableSize * sizeof(PEFExportedSymbolHashSlot)
-                    + nSymbols * sizeof(PEFExportedSymbolKey));
-    
-    const char *stringTable = pefptr
-                        + loaderHeader->containerOffset
-                        + loaderInfoHeader->loaderStringsOffset;
-    /*const char *stringTableEnd = pefptr
-                    + loaderHeader->containerOffset
-                    + loaderInfoHeader->exportHashOffset;*/
-    vector< pair< const char *, uint8_t > > classesAndNamePtrs;
-    
-    for(uint32_t i=0; i < nSymbols; i++)
-    {
-        PEFExportedSymbol *sym = (PEFExportedSymbol*) (symbols + 10*i);
-        eswap(sym);
-
-        uint8_t symclass = PEFExportedSymbolClass(sym->classAndName);
-        uint32_t nameoffset = PEFExportedSymbolNameOffset(sym->classAndName);
-        
-        const char *nameptr
-            = stringTable + nameoffset;
-        
-        classesAndNamePtrs.push_back( make_pair(nameptr, symclass) );
-    }
-    std::sort(classesAndNamePtrs.begin(), classesAndNamePtrs.end());
-    
-    vector< pair<string, uint8_t> > exportedSymbols;
-    for(uint32_t i=0; i < nSymbols; i++)
-    {
-        uint8_t symclass = classesAndNamePtrs[i].second;
-        const char *namestart = classesAndNamePtrs[i].first;
-        
-        string name;
-        if(i + 1 < nSymbols)
+        PEFSectionHeader section;
+        memcpy(&section, pefptr + kPEFFirstSectionHeaderOffset
+                         + size_t(i) * sizeof(section), sizeof(section));
+        eswap(&section);
+        if (section.sectionKind == kPEFLoaderSection)
         {
-            const char *nameend = classesAndNamePtrs[i+1].first;
-            name = string(namestart,nameend);
+            loaderHeader = section;
+            foundLoader = true;
         }
-        else
-            name = string(namestart);
-            
-        exportedSymbols.push_back( make_pair( name, symclass ) );
+    }
+    if (!foundLoader)
+        throw std::runtime_error("PEF has no loader section");
+    requireRange(loaderHeader.containerOffset, loaderHeader.containerLength, pefsize);
+    size_t loaderSize = loaderHeader.containerLength;
+    requireRange(0, sizeof(PEFLoaderInfoHeader), loaderSize);
+    const char *loader = pefptr + loaderHeader.containerOffset;
+    PEFLoaderInfoHeader info;
+    memcpy(&info, loader, sizeof(info));
+    eswap(&info);
+
+    // Export keys follow the hash slots. Their high 16 bits give the exact
+    // name length, including for aliases, packed names and padded strings.
+    // Adapted from memsom/retro68-beos commit 2898e5d9d1.
+    if (info.exportHashTablePower >= 32)
+        throw std::runtime_error("Invalid PEF export hash power");
+    size_t hashSlots = size_t(1) << info.exportHashTablePower;
+    size_t keysOffset = info.exportHashOffset;
+    requireRange(keysOffset, 0, loaderSize);
+    if (hashSlots > (loaderSize - keysOffset) / sizeof(PEFExportedSymbolHashSlot))
+        throw std::runtime_error("Truncated PEF export hash table");
+    keysOffset += hashSlots * sizeof(PEFExportedSymbolHashSlot);
+    size_t count = info.exportedSymbolCount;
+    if (count > (loaderSize - keysOffset) / sizeof(PEFExportedSymbolKey))
+        throw std::runtime_error("Truncated PEF export key table");
+    size_t symbolsOffset = keysOffset + count * sizeof(PEFExportedSymbolKey);
+    // Export records occupy ten bytes on disk, independent of host packing.
+    if (count > (loaderSize - symbolsOffset) / 10)
+        throw std::runtime_error("Truncated PEF export symbol table");
+    requireRange(info.loaderStringsOffset, 0, loaderSize);
+    if (info.loaderStringsOffset > info.exportHashOffset)
+        throw std::runtime_error("Invalid PEF loader string table");
+    size_t stringsSize = info.exportHashOffset - info.loaderStringsOffset;
+
+    vector< pair<string, uint8_t> > exportedSymbols;
+    for (size_t i = 0; i < count; ++i)
+    {
+        PEFExportedSymbolKey key;
+        memcpy(&key, loader + keysOffset + i * sizeof(key), sizeof(key));
+        eswap(&key);
+        uint32_t classAndName;
+        memcpy(&classAndName, loader + symbolsOffset + 10 * i, sizeof(classAndName));
+        eswap(&classAndName);
+        size_t length = key >> kPEFHashLengthShift;
+        size_t offset = PEFExportedSymbolNameOffset(classAndName);
+        requireRange(offset, length, stringsSize);
+        if (length == 0)
+            continue;
+        string name(loader + info.loaderStringsOffset + offset, length);
+        if (name.find('\0') != string::npos)
+            throw std::runtime_error("NUL in PEF export name");
+        exportedSymbols.push_back(make_pair(name, PEFExportedSymbolClass(classAndName)));
     }
     std::sort(exportedSymbols.begin(), exportedSymbols.end());
-    
+    exportedSymbols.erase(std::unique(exportedSymbols.begin(), exportedSymbols.end()),
+                          exportedSymbols.end());
+
     WriteImportStub(exportedSymbols, dest, tmpdir);
 }
 
@@ -477,6 +487,7 @@ bool MakeImportLibraryFromList(fs::path listFile, const std::string& libFileName
 }
 
 int main (int argc, char * const argv[])
+try
 {
     if(argc == 5 && argv[1] == std::string("--from-list"))
         return MakeImportLibraryFromList(argv[2], argv[3], argv[4]) ? 0 : 1;
@@ -508,4 +519,9 @@ int main (int argc, char * const argv[])
 
     close(fd);
     return 0;
+}
+catch (const std::exception& error)
+{
+    cerr << "makeimport: " << error.what() << endl;
+    return 1;
 }
