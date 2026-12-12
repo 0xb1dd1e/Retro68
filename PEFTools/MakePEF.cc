@@ -13,6 +13,7 @@
 #include <ctype.h>
 
 #include "PEF.h"
+#include "PEFPackedData.h"
 
 typedef unsigned bfd_size_type;
 typedef unsigned bfd_vma;
@@ -91,16 +92,18 @@ public:
     std::string path, base, mem;
     std::vector<std::string> imports;
     std::vector<int> xcoffImportIndices;
+    std::vector<uint8_t> symClasses;
 
     std::string pefName;
 
     int nameOffset;
     bool weak;
+    bool allowlibprefix;
     
     std::vector<int> symNameOffsets;
     
-    ImportLib(StringTable& stringTable, std::string path, std::string base, std::string mem)
-        : path(path), base(base), mem(mem), weak(false)
+    ImportLib(StringTable& stringTable, std::string path, std::string base, std::string mem, bool allowlibprefix)
+        : path(path), base(base), mem(mem), weak(false), allowlibprefix(allowlibprefix)
     {
         std::string name = mem.empty() ? base : mem;
 
@@ -114,7 +117,7 @@ public:
         if(dotIndex)
         {
             name = name.substr(0,dotIndex);
-            if(name.substr(0,3) == "lib")
+            if(!allowlibprefix && name.substr(0,3) == "lib")
                 name = name.substr(3);
         }
 
@@ -170,11 +173,13 @@ public:
         }
     }
 
-    void addSym(StringTable& stringTable, const std::string& name, int xcoffIndex)
+    void addSym(StringTable& stringTable, const std::string& name, int xcoffIndex,
+        uint8_t symclass)
     {
         imports.push_back(name);
         symNameOffsets.push_back(stringTable.insert(name));
         xcoffImportIndices.push_back(xcoffIndex);
+        symClasses.push_back(symclass);
     }
 };
 
@@ -189,15 +194,24 @@ class ExportTable
         PEFExportedSymbol sym;
     };
     std::vector<Sym> symbols;
+    std::set<std::string> names;
 
     uint32_t hash(const std::string& str)
     {
+        /* Apple's PEF hash word: a signed accumulator with an
+           arithmetic (hash >> 16), so PseudoRotate is
+           (x << 1) - (x >> 15 as an arithmetic shift).  Using an
+           unsigned accumulator changes the key for every name whose
+           hash grows past 0xFFFF, and the BeOS loader then cannot find
+           it.  Verified against libbe's export keys. */
         int32_t hash = 0;
 
-        for(char c : str)
-            hash = ((hash << 1) - (hash >> 16)) ^ c;
-        
-        return uint32_t( (str.size() << 16) | ((hash ^ (hash >> 16)) & 0xFFFF) );
+        for(unsigned char c : str)
+            hash = int32_t(((uint32_t(hash) << 1)
+                         - uint32_t(hash >> 16)) ^ c);
+
+        return (uint32_t(str.size()) << 16)
+             | (uint32_t(hash ^ (hash >> 16)) & 0xFFFF);
     }
 
     void build()
@@ -210,11 +224,26 @@ class ExportTable
         table.clear();
         table.resize(sz);
 
+        /* BeOS folds the 32-bit export key into the table index with
+           (key ^ (key >> power)) & (size - 1).  Grouping by key % size
+           puts symbols in chains the loader never visits. */
+        auto slotOf = [this, sz](uint32_t key) {
+            return (key ^ (key >> power_)) & (sz - 1);
+        };
         std::sort(symbols.begin(), symbols.end(),
-            [sz](const auto& a, const auto& b) { return a.key % sz < b.key % sz; });
-        
+            [&slotOf](const auto& a, const auto& b) {
+                uint32_t sa = slotOf(a.key);
+                uint32_t sb = slotOf(b.key);
+                if(sa != sb)
+                    return sa < sb;
+                /* The loader stops scanning a chain at the first key
+                   greater than the one it is looking for, so entries in
+                   a bucket must be ordered by key as well. */
+                return a.key < b.key;
+            });
+
         for(const auto& sym : symbols)
-            table[sym.key % sz] += 1 << 18;
+            table[slotOf(sym.key)] += 1 << 18;
         
         int off = 0;
 
@@ -227,9 +256,13 @@ class ExportTable
 public:
 
     void addExport(StringTable& stringTable, const std::string& name,
-        uint32_t value, int16_t section, uint8_t clas)
+        uint32_t value, int16_t section,
+        int pefClass = kPEFTVectorSymbol)
     {
-        uint32_t classAndName = ((uint32_t)clas << 24) | stringTable.insert(name);
+        /* -bexpall and the ctor/EH scans can name the same symbol. */
+        if(!names.insert(name).second)
+            return;
+        uint32_t classAndName = (uint32_t(pefClass) << 24) | stringTable.insert(name);
         symbols.push_back({hash(name), {classAndName, value, section}});
     }
 
@@ -276,9 +309,10 @@ public:
     }
 };
 
-void mkpef(const std::string& inFn, const std::string& outFn)
+void mkpef(const std::string& inFn, const std::string& outFn, const bool isBeOS,
+           const bool isShared = false, const bool packData = false)
 {
-    std::ifstream in(inFn);
+    std::ifstream in(inFn, std::ios::binary);
 
     external_filehdr xcoffHeader;
     external_aouthdr aoutHeader;
@@ -287,6 +321,11 @@ void mkpef(const std::string& inFn, const std::string& outFn)
     assert((size_t)get(xcoffHeader.f_opthdr) >= sizeof(aoutHeader));
     in.read((char*)&aoutHeader, sizeof(aoutHeader));
     in.seekg(get(xcoffHeader.f_opthdr) - sizeof(aoutHeader),std::ios_base::cur);
+
+    /* Descriptor offsets for the optional shared-library init/term
+       entry points, found in the XCOFF symbol table below.  */
+    int sharedInitOffset = -1;
+    int sharedTermOffset = -1;
     
     if(verboseFlag)
     {
@@ -329,7 +368,8 @@ void mkpef(const std::string& inFn, const std::string& outFn)
         external_scnhdr xcoffLoaderSection = xcoffSections[".loader"];
         external_ldhdr xcoffLoaderHeader;
 
-        char * loaderSectionPtr = (char*)alloca(get(xcoffLoaderSection.s_size));
+        std::vector<char> loaderSection(get(xcoffLoaderSection.s_size));
+        char * loaderSectionPtr = &loaderSection[0];
         in.seekg(get(xcoffLoaderSection.s_scnptr));
         in.read(loaderSectionPtr, get(xcoffLoaderSection.s_size));
         
@@ -344,7 +384,7 @@ void mkpef(const std::string& inFn, const std::string& outFn)
             p += strlen(p) + 1;
             std::string mem = p;
             p += strlen(p) + 1;
-            importLibs.push_back(ImportLib(stringTable,path,base,mem));
+            importLibs.push_back(ImportLib(stringTable,path,base,mem,isBeOS));
             if(verboseFlag)
                 std::cerr << "Import: " << path << ", " << base << ", " << mem << '\n';
         }
@@ -370,17 +410,142 @@ void mkpef(const std::string& inFn, const std::string& outFn)
                 assert((get(sym.l_smtype) & 3) == 0 /*XTY_ER*/);
                 if(verboseFlag)
                     std::cerr << "... from file: " << get(sym.l_ifile) << std::endl;
-                importLibs[get(sym.l_ifile)].addSym(stringTable, name, i);
+                importLibs[get(sym.l_ifile)].addSym(stringTable, name, i,
+                    get(sym.l_smclas));
             }
             else if((get(sym.l_smtype) & 0xF8) == 0x10 /*L_EXPORT*/)
             {
+                /* Export a defined symbol.  XCOFF values are absolute
+                   VMAs while PEF export values are section-relative, and
+                   the PEF section index is 0 for code and 1 for data.  A
+                   function is exported through its descriptor in .data
+                   (XMC_DS), which the loader exposes as a TVector.  */
+                std::string sectionName;
+                for(auto& entry : xcoffSectionNumbers)
+                    if(entry.second == get(sym.l_scnum))
+                    {
+                        sectionName = entry.first;
+                        break;
+                    }
+                uint32_t value = get(sym.l_value);
+                auto section = xcoffSections.find(sectionName);
+                if(section != xcoffSections.end())
+                    value -= get(section->second.s_vaddr);
+                int pefSection = (sectionName == ".data"
+                                  || sectionName == ".bss") ? 1 : 0;
+                int symclass = get(sym.l_smclas);
+                int pefClass = (symclass == 10) ? kPEFTVectorSymbol
+                             : (symclass == 0) ? kPEFCodeSymbol
+                             : kPEFDataSymbol;
                 if(verboseFlag)
-                    std::cerr << "... exported from section " << get(sym.l_scnum) << " addr " << get(sym.l_value) <<  ".\n";
-                exports.addExport(stringTable, name, get(sym.l_value), 1 /*all exports from section 1*/,
-                    (get(sym.l_smclas) == 10) ? kPEFTVectorSymbol : kPEFDataSymbol);
-
+                    std::cerr << "... exported from section " << sectionName
+                              << " offset " << value << " class " << pefClass
+                              << ".\n";
+                exports.addExport(stringTable, name, value, pefSection,
+                                  pefClass);
             }
         }
+        /* GCC emits one _GLOBAL__I_<prio>_<name> function per
+           translation unit.  BeOS has no linker initfini support, so
+           export them from the XCOFF symbol table; the startup code
+           calls every exported initialiser.  The symbol without a
+           leading dot is the function descriptor in .data. */
+        if (get(xcoffHeader.f_symptr) != 0 && get(xcoffHeader.f_nsyms) > 0)
+        {
+            std::streamoff symptr = get(xcoffHeader.f_symptr);
+            size_t nsyms = get(xcoffHeader.f_nsyms);
+            std::vector<char> symtab(nsyms * 18);
+            in.seekg(symptr);
+            in.read(symtab.data(), symtab.size());
+            char sizeBytes[4];
+            in.seekg(symptr + nsyms * 18);
+            in.read(sizeBytes, 4);
+            uint32_t strtabSize = getI32(sizeBytes);
+            std::vector<char> strtab(strtabSize);
+            in.seekg(symptr + nsyms * 18);
+            in.read(strtab.data(), strtab.size());
+
+            int dataSection = xcoffSectionNumbers[".data"];
+            std::set<std::string> exportedCtors;
+            auto is_unwind_export = [](const std::string &name) {
+                return name.find("_Unwind") == 0
+                    || name.find("__register_frame") == 0
+                    || name.find("__deregister_frame") == 0
+                    || name.find("__frame_state") == 0
+                    || name.find("__cxa_") == 0
+                    || name.find("__gxx_") == 0
+                    || name.find("__beos_") == 0;
+            };
+            for (size_t i = 0; i < nsyms; )
+            {
+                external_syment sym;
+                memcpy(&sym, &symtab[i * 18], 18);
+                std::string name;
+                if (getI32(sym.e.e.e_zeroes) == 0)
+                {
+                    uint32_t offset = getI32(sym.e.e.e_offset);
+                    if (offset < strtabSize)
+                        name = &strtab[offset];
+                }
+                else
+                {
+                    char buf[9] = {0};
+                    memcpy(buf, sym.e.e_name, 8);
+                    name = buf;
+                }
+                int section = (short)getI16(sym.e_scnum);
+                uint8_t storage_class = (uint8_t) symtab[i * 18 + 16];
+                if (section > 0 && section == dataSection)
+                {
+                    if (name == "beos_lib_init")
+                        sharedInitOffset = getI32(sym.e_value);
+                    else if (name == "beos_lib_term")
+                        sharedTermOffset = getI32(sym.e_value);
+                }
+                if (section > 0
+                    && (name.compare(0, 11, "_GLOBAL__I_") == 0
+                        || name.compare(0, 11, "_GLOBAL__D_") == 0)
+                    && exportedCtors.insert(name).second)
+                {
+                    /* PEF section indexes are 1-based: code 1, data 2. */
+                    int pefSection = (section == dataSection) ? 1 : 0;
+                    exports.addExport(stringTable, name, getI32(sym.e_value),
+                                      pefSection);
+                    if (verboseFlag)
+                        std::cerr << "export constructor " << name << "\n";
+                }
+                else if (section > 0
+                         && name.compare(0, 11, "_GLOBAL__F_") == 0
+                         && exportedCtors.insert(name).second)
+                {
+                    /* DWARF EH frame region emitted through collect2;
+                       the startup code registers each one with
+                       __register_frame. */
+                    int pefSection = (section == dataSection) ? 1 : 0;
+                    exports.addExport(stringTable, name, getI32(sym.e_value),
+                                      pefSection, kPEFDataSymbol);
+                    if (verboseFlag)
+                        std::cerr << "export eh frame " << name << "\n";
+                }
+                else if (section > 0
+                         && storage_class == 2
+                         && is_unwind_export(name)
+                         && exportedCtors.insert(name).second)
+                {
+                    /* A shared unwinder PEF must export the function
+                       descriptors (names without a leading dot).
+                       libgcc marks these symbols hidden, so the normal
+                       loader export table omits them. */
+                    int pefSection = (section == dataSection) ? 1 : 0;
+                    exports.addExport(stringTable, name, getI32(sym.e_value),
+                                      pefSection);
+                    if (verboseFlag)
+                        std::cerr << "export shared runtime " << name << "\n";
+                }
+                i += 1 + (uint8_t)sym.e_numaux[0];
+            }
+        }
+
         importedSymbolIndices.resize(get(xcoffLoaderHeader.l_nsyms));
         {
             int symbolIndex = 0;
@@ -444,8 +609,22 @@ void mkpef(const std::string& inFn, const std::string& outFn)
     loaderInfoHeader.initSection = -1;
     loaderInfoHeader.termSection = -1;
 
-    loaderInfoHeader.mainSection = 1;
-    loaderInfoHeader.mainOffset = get(aoutHeader.entry);
+    loaderInfoHeader.mainSection = isShared ? -1 : 1;
+    loaderInfoHeader.mainOffset = isShared ? 0 : get(aoutHeader.entry);
+
+    /* BeOS calls these {code, TOC} descriptors after loading and before
+       unloading an image.  Section 1 is the data section (the same
+       zero-based numbering exported symbols use).  */
+    if (isShared && sharedInitOffset >= 0)
+    {
+        loaderInfoHeader.initSection = 1;
+        loaderInfoHeader.initOffset = sharedInitOffset;
+    }
+    if (isShared && sharedTermOffset >= 0)
+    {
+        loaderInfoHeader.termSection = 1;
+        loaderInfoHeader.termOffset = sharedTermOffset;
+    }
 
 
     PEFSectionHeader textSectionHeader, dataSectionHeader, loaderSectionHeader;
@@ -465,13 +644,45 @@ void mkpef(const std::string& inFn, const std::string& outFn)
     textSectionHeader.alignment = 2;
 
     int dataSize = get(xcoffSections[".data"].s_size);
+    int bssSize = get(xcoffSections[".bss"].s_size);
+    /* The linker aligns .bss inside the tail padding of .data, so its
+       virtual address can be lower than .data's size.  Those overlapping
+       bytes are padding, not data; copying them would leave a zero
+       variable holding a TOC entry.  Start the zero fill at the real
+       .bss address, and store the fill in the container because the
+       loader does not reliably zero an unpacked section's tail.  */
+    int bssOffset = get(xcoffSections[".bss"].s_vaddr)
+                  - get(xcoffSections[".data"].s_vaddr);
+    if (bssSize <= 0 || bssOffset < 0)
+        bssOffset = dataSize;
+    int dataInit = (bssOffset < dataSize) ? bssOffset : dataSize;
+    int dataStored = dataSize;
+    if (bssSize > 0 && bssOffset + bssSize > dataStored)
+        dataStored = bssOffset + bssSize;
+    /* Materialize the initialized data and the .bss zero fill, then
+       optionally replace it with pattern opcodes. */
+    std::vector<uint8_t> dataBuffer(dataStored, 0);
+    if(dataInit > 0)
+    {
+        in.seekg(get(xcoffSections[".data"].s_scnptr));
+        in.read((char*) dataBuffer.data(), dataInit);
+    }
+    std::vector<uint8_t> packedData;
+    if(packData)
+        packedData = PEFPackedDataCompress(dataBuffer.data(), dataBuffer.size());
+    bool usePacked = !packedData.empty()
+                  && packedData.size() < dataBuffer.size();
+    size_t dataContainerSize = usePacked ? packedData.size()
+                                         : dataBuffer.size();
+
     dataSectionHeader.nameOffset = -1;
     dataSectionHeader.defaultAddress = 0;
-    dataSectionHeader.totalLength = dataSize + get(xcoffSections[".bss"].s_size);
-    dataSectionHeader.unpackedLength = dataSize;
-    dataSectionHeader.containerLength = dataSize;
+    dataSectionHeader.totalLength = dataStored;
+    dataSectionHeader.unpackedLength = dataStored;
+    dataSectionHeader.containerLength = dataContainerSize;
     dataSectionHeader.containerOffset = sizeof(PEFContainerHeader) + 3*sizeof(PEFSectionHeader) + textSize;
-    dataSectionHeader.sectionKind = kPEFUnpackedDataSection;
+    dataSectionHeader.sectionKind = usePacked ? kPEFPatternDataSection
+                                              : kPEFUnpackedDataSection;
     dataSectionHeader.shareKind = kPEFProcessShare;
     dataSectionHeader.alignment = 2;
 
@@ -511,12 +722,12 @@ void mkpef(const std::string& inFn, const std::string& outFn)
     loaderSectionHeader.unpackedLength = 0;
     loaderSectionHeader.containerLength = loaderInfoHeader.exportHashOffset + exports.size();
     loaderSectionHeader.containerOffset = sizeof(PEFContainerHeader) + 3*sizeof(PEFSectionHeader)
-                                            + textSize + dataSize;
+                                            + textSize + dataContainerSize;
     loaderSectionHeader.sectionKind = kPEFLoaderSection;
     loaderSectionHeader.shareKind = kPEFGlobalShare;
     loaderSectionHeader.alignment = 2;
     
-    std::ofstream out(outFn);
+    std::ofstream out(outFn, std::ios::binary);
     if(verboseFlag)
         std::cerr << "Writing Headers..." << std::flush;
 
@@ -538,14 +749,10 @@ void mkpef(const std::string& inFn, const std::string& outFn)
         out.write(buf, textSize);
         delete[] buf;
     }
-    {
-        char *buf = new char[dataSize];
-        
-        in.seekg(get(xcoffSections[".data"].s_scnptr));
-        in.read(buf, dataSize);
-        out.write(buf, dataSize);
-        delete[] buf;
-    }
+    if(usePacked)
+        out.write((const char*) packedData.data(), packedData.size());
+    else if(!dataBuffer.empty())
+        out.write((const char*) dataBuffer.data(), dataBuffer.size());
     if(verboseFlag)
         std::cerr << "done.\n";
     eswap(&loaderInfoHeader);
@@ -577,7 +784,15 @@ void mkpef(const std::string& inFn, const std::string& outFn)
             PEFImportedSymbol sym;
             uint8_t weakflag = importLibs[i].weak ? 0x80 : 0;
 
-            sym.classAndName = PEFComposeImportedSymbol(weakflag | kPEFTVectorSymbol /* ### */,
+            /* XCOFF storage mapping classes: XMC_DS (10) is a function
+               descriptor (TVector), XMC_PR (0) is code, everything else
+               is data.  The loader uses this class to search the right
+               symbol table. */
+            uint8_t symclass = importLibs[i].symClasses[j];
+            uint8_t pefclass = (symclass == 10) ? kPEFTVectorSymbol
+                             : (symclass == 0) ? kPEFCodeSymbol
+                             : kPEFDataSymbol;
+            sym.classAndName = PEFComposeImportedSymbol(weakflag | pefclass,
                                     importLibs[i].symNameOffsets[j]);
             eswap(&sym);
             out.write((char*)&sym, sizeof(sym));
@@ -609,12 +824,24 @@ int main (int argc, char * const argv[]) {
     std::string inputFn;
     bool hadOutput = false;
     std::string outputFn = "";
+    bool isBeOS = false;
+    bool isShared = false;
+    bool packData = false;
     
     for(int i=1;i<argc;i++)
     {
         std::string arg = argv[i];
         if(arg == "-v")
+        {
             verboseFlag = true;
+            continue;
+        }
+        if(arg=="-beos")
+            isBeOS = true;
+        else if(arg=="-shared")
+            isShared = true;
+        else if(arg=="-pack")
+            packData = true;
         else if(arg == "-o")
         {
             i++;
@@ -653,7 +880,7 @@ int main (int argc, char * const argv[]) {
         std::cerr << "makepef: no output file specified.\n";
         return 1;
     }
-    mkpef(inputFn, outputFn);
+    mkpef(inputFn, outputFn, isBeOS, isShared, packData);
     return 0;
 }
 

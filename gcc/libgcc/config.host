@@ -1379,6 +1379,7 @@ rs6000-ibm-aix[56789].* | powerpc-ibm-aix[56789].*)
 	;;
 powerpc-*-beos)
 	tmake_file="t-fdpbit rs6000/t-ibm-ldouble"
+	md_unwind_header=rs6000/beos-unwind.h
 	;;
 powerpc-*-macos)
 	tmake_file="t-fdpbit rs6000/t-ibm-ldouble"

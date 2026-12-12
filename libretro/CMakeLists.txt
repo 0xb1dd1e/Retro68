@@ -32,6 +32,9 @@ if(CMAKE_SYSTEM_NAME MATCHES RetroBeBox)
     target_compile_options(retrobeosmw PRIVATE -fno-exceptions
         $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
     install(TARGETS retrobeosmw DESTINATION lib)
+    add_library(retrobeosinit STATIC beosinitterm.c)
+    target_compile_options(retrobeosinit PRIVATE -fno-zero-initialized-in-bss)
+    install(TARGETS retrobeosinit DESTINATION lib)
     # Be's start_dyn.o keeps argv_save, environ and __main_thread_id in the data
     # section, not bss, so do the same.
     set_source_files_properties(beosstart.c PROPERTIES COMPILE_OPTIONS "-fno-zero-initialized-in-bss")
