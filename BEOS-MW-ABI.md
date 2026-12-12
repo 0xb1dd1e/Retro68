@@ -108,11 +108,12 @@ Installed tools were not replaced.
 The native import-name and header-preparation workflow is implemented and has
 passed an emulator fieldapp run. The shared-image lifecycle emulator check
 also passed: an add-on constructor ran, its export was called, and its
-destructor ran during unload. A shared-unwinder main catches its own throw,
-and a no-exception loader can import and load `libunwind.so`. Cross-image
-exception handling is still failing: a static-unwinder main and the shared
-add-on catch their own throws, but a cross-image throw aborts; the combined
-shared-unwinder main/add-on test faults before reporting. The recognized
+destructor ran during unload. The shared unwinder passed self-catch and both
+cross-image directions in the emulator: the main image caught an add-on throw,
+and the add-on caught a main-image throw. During diagnosis, the scratch GCC
+build was found to have a stale `md-unwind-support.h` symlink to `no-unwind.h`;
+after correcting it, the rebuilt unwinder included the BeOS TOC restoration
+hook and the staged cross-image test exited with status 0. The recognized
 base-class metadata comes from the upstream R5 implementation and needs
 verification against our headers and binaries before relying on its full
 class coverage.
@@ -125,9 +126,9 @@ Successful native and translated multiple-inheritance casts need additional
 coverage. The current native name/base-list walker does not implement the
 full C++ ambiguity and access rules.
 
-Cross-image exception handling and full native secondary-base RTTI coverage
-remain unvalidated. Hardware qualification is pending; the emulator does not
-establish physical BeBox behavior.
+Full native secondary-base RTTI coverage remains unvalidated. Hardware
+qualification is pending; the emulator does not establish physical BeBox
+behavior.
 
 ## Provenance
 
