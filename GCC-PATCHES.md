@@ -15,6 +15,11 @@ translation still need integration before using it with libbe. It is not
 a complete Metrowerks interoperability mode. Its existing mangler can
 produce names beginning with a digit that the assembler rejects. The
 destructor regression tests use C-linkage wrappers to isolate call handling.
+The companion host test `BeBoxTests/test_mw_destructor_flags.py` executes the
+extracted native BString destructor and checks flags `-1`, `0` and `1`.
+All three release its owned character buffer. Only `1` deallocates the
+object. It also checks that `2` deallocates, signed-halfword boundaries,
+and null objects. Free/delete calls are intercepted in PowerPC emulation.
 
 The BeBox target uses newlib as well as BeOS libroot. Newlib’s `libm.a`
 provides C99 math functions including `cexp`, `sincos`, `round`, `lround`

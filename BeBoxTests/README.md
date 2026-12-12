@@ -10,6 +10,27 @@ If you only want to check that the toolchain works on your machine, read
 
 ## What is tested
 
+The separate host test `test_mw_destructor_flags.py` executes the extracted
+Metrowerks `BString` destructor in Unicorn’s PowerPC emulator. Run it from
+the Retro68 root with an extracted library and its matching `.xMAP` file,
+
+```sh
+/usr/bin/python3 BeBoxTests/test_mw_destructor_flags.py \
+    ../../extracted/bebox-live/lib/libbe.so
+```
+
+Use `--map PATH` if the symbol map is elsewhere. The host Python interpreter
+must provide Unicorn. No BeOS library bytes are included in the test.
+This test runs separately from the target CTest cases below.
+
+For a non-null BString with an owned character buffer, flags `-1` and `0`
+free the buffer without deleting the object, while `1` destroys and deletes
+the object. Flag `2` is checked because our experimental compiler uses it
+for deleting calls. Additional cases check signed-halfword boundaries and
+null objects. The test intercepts `free` and operator delete and checks their
+arguments and call counts. It validates native destructor instructions in
+emulation, without running BeOS or testing the real allocator or hardware.
+
 | Test | Covers |
 |---|---|
 | `hello` | C program, default link (`powerpc-be-beos-gcc hello.c`), `argc` |
