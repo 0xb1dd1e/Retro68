@@ -50,6 +50,7 @@
 #include <stdio.h>
 
 typedef int thread_id;
+#include "beosimage.h"
 
 /* newlib's atexit machinery. Linking against libroot makes exit() resolve to
    libroot's, which knows nothing about newlib's atexit list, so __start runs
@@ -74,6 +75,32 @@ static char *default_environ[] = { "NO_ENVIRON=true", 0 };
 /* Present in Be's start_dyn.o ("!TD!" + 4 0 0 0); nothing in it refers to it. */
 const char magic_template[8] = { '!', 'T', 'D', '!', 4, 0, 0, 0 };
 
+/* Newlib may own its own environ. Native libraries use libroot's copies,
+   so initialize both sets before running runtime initialization. */
+static void initialize_libroot_globals(char **argv, char **envp, thread_id thread)
+{
+    retro68_image_info info;
+    int cookie = 0;
+    while (_get_next_image_info(0, &cookie, &info, sizeof(info)) == 0) {
+        const char *base = info.name;
+        const char *p;
+        const char *name = "libroot.so";
+        void *address;
+        for (p = info.name; *p; ++p)
+            if (*p == '/') base = p + 1;
+        p = base;
+        while (*p && *p == *name) { ++p; ++name; }
+        if (*p || *name) continue;
+        if (get_image_symbol(info.id, "argv_save", 5, &address) == 0)
+            *(char ***)address = argv;
+        if (get_image_symbol(info.id, "environ", 5, &address) == 0)
+            *(char ***)address = envp;
+        if (get_image_symbol(info.id, "__main_thread_id", 5, &address) == 0)
+            *(thread_id *)address = thread;
+        return;
+    }
+}
+
 void __start(int argc, char **argv, char **envp)
 {
     argv_save = argv;
@@ -82,6 +109,7 @@ void __start(int argc, char **argv, char **envp)
         environ = default_environ;
 
     __main_thread_id = find_thread(0);
+    initialize_libroot_globals(argv, environ, __main_thread_id);
     _call_init_routines_();
 
     {

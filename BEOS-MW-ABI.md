@@ -2,8 +2,10 @@
 
 The BeOS GCC 16 target supports an opt-in compiler/runtime bridge through
 `-fmetrowerks-abi`. Ordinary GCC compilation and linking retain the existing
-ABI. The bridge is experimental. A libbe application has not been run with
-this port, and native import-name translation remains to be integrated.
+ABI. The bridge is experimental. The `tools/` workflow prepares a separate R5
+header/import SDK and rewrites native import names at the object boundary.
+An emulator test has loaded `libbe` and run a small BApplication/BWindow/BView
+program through its draw, mouse and key callbacks.
 
 ## Compiler and runtime
 
@@ -21,8 +23,11 @@ BMessage casts preserve null before pointer adjustment, allowing failed
 reference casts to reach `__cxa_bad_cast`.
 
 On BeOS, this option retains Itanium symbol names in XCOFF. The old behavior
-of merely dropping `_Z` generated invalid digit-leading labels. A separate
-import-name translator is needed for references to native libraries.
+of merely dropping `_Z` generated invalid digit-leading labels. `mw-rewrite.py`
+maps undefined C++ references against a signature database built from the
+matching R5 import archives. It preserves existing XCOFF string offsets,
+including auxiliary symbol records, and leaves GCC allocation operators with
+the GCC runtime.
 
 The link specification adds `-lretrobeosmw -lsupc++` inside the existing
 library group when the option is enabled. CMake builds `libretrobeosmw.a`
@@ -66,27 +71,51 @@ ctest --test-dir HOST_BUILD -R '^BeOSMW.Runtime$' --output-on-failure
 ```
 
 The separate native instruction test requires an extracted libbe and its
-matching symbol map. See `BeBoxTests/README.md`.
+matching symbol map. See `BeBoxTests/README.md`. SDK preparation, signature
+generation and C++ compile/link steps are documented in `tools/README.md`.
 
 GCC target tests cover native/derived BMessage layout, ordinary and namespaced
 GCC classes, valid Itanium labels, destructor arguments, failed pointer and
 reference casts, casts to void, and rejection of native virtual inheritance.
 The source tests compiled and assembled at `-O0` and `-O2` with the scratch
 compiler. Their dump assertions were checked directly because DejaGnu was
-unavailable. Default `cxx_basic` and `cxx_exceptions` assembly matched the
-installed compiler at both optimization levels. Both programs linked and
-converted to PEF with the option enabled. These PEFs were not executed.
+unavailable at first. DejaGnu is now installed; the six BeOS tests in
+`g++.target/powerpc` pass in the target GCC build (19 expected passes,
+including dump and assembler checks). Re-run them with:
+
+```sh
+SHELL=/bin/bash CONFIG_SHELL=/bin/bash make -C BUILD/gcc check-g++ \
+  RUNTESTFLAGS="powerpc.exp=beos-mw-*"
+```
+
+Default `cxx_basic` and `cxx_exceptions` assembly matched the installed
+compiler at both optimization levels. Both programs linked and
+converted to PEF with the option enabled. A wrapper-built BMessage/BString
+program also ran on the emulator, and a native `BApplication` reached its
+window, draw, synthetic mouse and key callbacks. The test records are in
+`/tmp/retro68-libbe-tests/` for this run.
 
 The host runtime test passed under AddressSanitizer and UndefinedBehaviorSanitizer.
-The BeOS runtime library built through the target CMake configuration.
-Installed tools were not replaced. A full Mac compiler rebuild remains pending.
+The BeOS runtime libraries built through the target CMake configuration.
+SDK preparation produced import archives and 5,994 native C++ signatures;
+the C++ wrapper compiled, rewrote and linked emulator programs. The full Mac
+PowerPC compiler rebuild completed in a scratch tree. A simple optimized C++
+code-generation probe matched the installed Mac compiler byte for byte.
+Installed tools were not replaced.
 
 ## Remaining work
 
-Native import-name translation, header preparation and an actual libbe
-application test remain prerequisites for fieldapp. The recognized base-class
-metadata comes from the upstream R5 implementation and needs verification
-against our headers and binaries before relying on its full class coverage.
+The native import-name and header-preparation workflow is implemented and has
+passed an emulator fieldapp run. The shared-image lifecycle emulator check
+also passed: an add-on constructor ran, its export was called, and its
+destructor ran during unload. A shared-unwinder main catches its own throw,
+and a no-exception loader can import and load `libunwind.so`. Cross-image
+exception handling is still failing: a static-unwinder main and the shared
+add-on catch their own throws, but a cross-image throw aborts; the combined
+shared-unwinder main/add-on test faults before reporting. The recognized
+base-class metadata comes from the upstream R5 implementation and needs
+verification against our headers and binaries before relying on its full
+class coverage.
 
 Virtual inheritance from recognized native bases is rejected. The bridge
 therefore does not implement negative-flag virtual-base destruction rules.
@@ -96,8 +125,9 @@ Successful native and translated multiple-inheritance casts need additional
 coverage. The current native name/base-list walker does not implement the
 full C++ ambiguity and access rules.
 
-Shared images, runtime unloading and cross-image exception handling are later
-integration steps. They have not been validated by the tests above.
+Cross-image exception handling and full native secondary-base RTTI coverage
+remain unvalidated. Hardware qualification is pending; the emulator does not
+establish physical BeBox behavior.
 
 ## Provenance
 

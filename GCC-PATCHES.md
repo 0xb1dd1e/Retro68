@@ -474,19 +474,18 @@ These changes update generated or infrastructure files and must be
 Sections 18-19 describe the GCC side of the BeBox / BeOS (R5, PowerPC 603e)
 target, `powerpc-be-beos`. It reuses the classic Mac PowerPC machinery
 (`powerpc-apple-macos`, section 2: AIX/XCOFF ABI, TOC, PEF output) but is a
-separate target. **Status (2026-11-11): builds and installs with GCC 16.1 (compiler, `libgcc`, newlib `libc`/`libm`, `libstdc++`), and C and C++ sources compile to `xcoff-bebox` objects with DWARF. Programs built with the default link (`powerpc-be-beos-gcc hello.c`) run on an emulator and on a real BeBox: C, newlib stdio, and C++ (constructors, exceptions, `std::string`, `std::vector`). See section 22 for what had to be done, and the known limits.**
+separate target. **Status (2026-12-12): builds with GCC 16.1 (compiler, `libgcc`, newlib `libc`/`libm`, `libstdc++`), and C and C++ sources compile to `xcoff-bebox` objects with DWARF. The default link runs on an emulator and a real BeBox for C, newlib stdio and C++ (constructors, exceptions, `std::string`, `std::vector`). The experimental `-fmetrowerks-abi` workflow now prepares R5 headers/import archives, rewrites native C++ imports and has run BMessage/BString and a small BApplication/BWindow/BView program on the emulator. See `BEOS-MW-ABI.md` for scope, evidence and remaining limits.**
 The binutils side is in `BINUTILS-PATCHES.md`, sections 15-19.
 
-**Scope and roadmap.** The target supports C and C++ programs that use
-libroot as their C library, through newlib and libstdc++ (checked on an
-emulator and on a real BeBox with the tests in `BeBoxTests/`). It does not yet
-support programs that use `libbe` (any GUI), GCC subclasses of Be classes,
-calls into other Metrowerks-built C++ libraries, shared libraries and add-ons,
-or BeOS application packaging. `libbe` support is planned as separate work; from
-measurements of the R5 libraries it needs Metrowerks name mangling for calls
-into libbe, a `libbe` import library, the hidden destructor flag of Be
-destructors, and a translation of Be class vtables. It needs no special CR2-CR4
-handling and no change to by-value aggregate passing (stock GCC matches libbe).
+**Scope and roadmap.** The default ABI continues to support C and C++ programs
+that use libroot through newlib and libstdc++ (checked on an emulator and a real
+BeBox with `BeBoxTests/`). An experimental opt-in `-fmetrowerks-abi` workflow
+supports tested libbe calls and GCC subclasses of Be classes, including a
+small GUI application on the emulator. Shared-image lifecycle is being
+validated separately; cross-image exceptions, complete secondary-base RTTI,
+native virtual-base destruction and BeOS application packaging remain outside
+the validated scope. See `BEOS-MW-ABI.md`. No special CR2-CR4 handling or
+change to by-value aggregate passing is needed (stock GCC matches libbe).
 
 ---
 
@@ -726,11 +725,12 @@ squash or a rebase onto a newer GCC or binutils:
 - **Host compilers.** binutils fails under `-Werror` with GCC 15 or newer
   (section 14).
 
-Known limits (see the scope paragraph in section 18): no init/term hooks for
-shared libraries and add-ons, no `libbe` or GUI programs, no BeOS application
-packaging, weak entropy, `_fstat_r` fills
-only `st_mode` and `st_blksize`, errno numbering is not fully translated, some
-`_r` stubs are missing.
+Known limits (see the scope paragraph in section 18): the native C++ and
+shared-image paths are experimental; cross-image exceptions, complete
+secondary-base RTTI, native virtual-base destruction and BeOS application
+packaging are not validated. The default runtime also has weak entropy,
+`_fstat_r` fills only `st_mode` and `st_blksize`, errno numbering is not fully
+translated, and some `_r` stubs are missing.
 
 Tests: `BeBoxTests/` (see its `README.md`) builds six programs with the BeBox
 toolchain and runs them on a BeOS machine over FTP and telnet as `ctest` cases

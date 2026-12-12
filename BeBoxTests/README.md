@@ -48,9 +48,12 @@ emulation, without running BeOS or testing the real allocator or hardware.
 | `fseek` | `fseek`/`ftell`/`fseeko`/`ftello`, 64-bit offsets beyond 4 GiB (seek only; nothing is written there) |
 | `time` | `time()`, `gettimeofday()`, `gmtime()`, `mktime()` (4-byte `time_t`) |
 
-Not covered, because the target does not support it yet: `libbe` and GUI
-programs, shared libraries and add-ons, application packaging (see the PR
-description and `GCC-PATCHES.md`, section 18 and 22).
+These `ctest` cases exercise the default GCC ABI and do not include the
+experimental native C++ workflow. A separate emulator run has loaded `libbe`
+and run a small `BApplication` with a `BWindow` and `BView`; see
+[`BEOS-MW-ABI.md`](../BEOS-MW-ABI.md) and [`tools/README.md`](../tools/README.md).
+Shared-image lifecycle and cross-image exception handling remain experimental
+and are tracked separately from this default-ABI suite.
 
 ## What you need
 
