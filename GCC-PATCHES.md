@@ -1,5 +1,20 @@
 # GCC Patches for Retro68
 
+The BeBox target uses newlib as well as BeOS libroot. Newlib’s `libm.a`
+provides C99 math functions including `cexp`, `sincos`, `round`, `lround`
+and `lrint`. Link programs that use these functions with `-lm`. GCC can
+introduce such calls during optimization, including a `cexp` call for
+`sin(x) + cos(x)` at `-O2`. The default link sequence includes libroot but
+does not include libm, so a math program may need `-lm` only after enabling
+optimization.
+
+Memsom’s `retro68-beos` commit
+`c257e1b601cc8c523e8bd7b9f72386b8ae754a52` disables C99 libc capabilities
+for its libroot-based environment. That restriction was evaluated and left
+out of this branch because newlib supplies the functions. On 2026-12-12,
+the optimized sin/cos probe linked with `-lm` and converted to PEF using
+the existing GCC 16.1 BeBox toolchain. Target execution was not tested.
+
 This (AI-generated) document describes the changes applied to GCC 16.1.0
 to produce the Retro68 cross-compiler targeting classic Mac OS (m68k and PowerPC).
 The patch is large, but the functional changes fall into a handful of clearly-scoped
