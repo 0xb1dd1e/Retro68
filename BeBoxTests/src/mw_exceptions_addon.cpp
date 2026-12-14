@@ -1,4 +1,4 @@
-/* Cross-image exception test, adapted from memsom's shared-unwinder suite. */
+/* Add-on side of the Retro68 cross-image exception probe. */
 extern "C" int addon_self(int code)
 {
     try { throw code; }

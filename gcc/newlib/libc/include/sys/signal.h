@@ -10,9 +10,13 @@ extern "C" {
 #include <sys/cdefs.h>
 #include <sys/features.h>
 #include <sys/types.h>
-#include <sys/_sigset.h>
 #include <sys/_timespec.h>
 #include <stdint.h>
+
+#if defined(__BEOS__)
+#include <machine/beos-signal.h>
+#else
+#include <sys/_sigset.h>
 
 #if !defined(_SIGSET_T_DECLARED)
 #define	_SIGSET_T_DECLARED
@@ -369,6 +373,8 @@ int str2sig(const char *__restrict, int *__restrict);
 #define NSIG	32      /* signal 0 implied */
 #endif
 #endif
+
+#endif /* !__BEOS__ */
 
 #ifdef __cplusplus
 }

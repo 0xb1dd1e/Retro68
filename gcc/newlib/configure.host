@@ -849,7 +849,7 @@ newlib_cflags="${newlib_cflags} -DCLOCK_PROVIDED -DMALLOC_PROVIDED -DEXIT_PROVID
 	syscall_dir=syscalls
 	;;
   powerpc-*-beos)
-	newlib_cflags="${newlib_cflags} -DREENTRANT_SYSCALLS_PROVIDED -DMALLOC_PROVIDED"
+	newlib_cflags="${newlib_cflags} -DREENTRANT_SYSCALLS_PROVIDED -DMALLOC_PROVIDED -DSIGNAL_PROVIDED"
 	newlib_cflags="${newlib_cflags} -ffunction-sections"
 	syscall_dir=syscalls
 	# libc/sys/beos holds only headers: the POSIX types and structures as BeOS R5

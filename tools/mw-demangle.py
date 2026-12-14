@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Adapted from memsom/beos-powerpc-compiler, a5ba158db15b73e5fc1ffeb417ba431e74f59cac.
+# Adapted from memson/beos-powerpc-compiler, a5ba158db15b73e5fc1ffeb417ba431e74f59cac.
 """Demangle Metrowerks CodeWarrior PowerPC C++ symbols.
 
 This is a small, self-contained implementation of the CodeWarrior mangling

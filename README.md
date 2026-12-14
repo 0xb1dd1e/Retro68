@@ -123,12 +123,15 @@ Note that compilation via Cygwin is around 3X slower than other platforms.
 
 ### Compiling Retro68
 
-Once you have all the prerequisites, execute these commands from the top level
-of the Retro68 directory:
+Once you have all the prerequisites, set `RETRO68_SOURCE_ROOT` to the source
+checkout and `RETRO68_BUILD_DIR` to the directory where you want to build.
+Then run:
 
-    mkdir ../Retro68-build
-    cd ../Retro68-build
-    ../Retro68/build-toolchain.bash
+    : "${RETRO68_SOURCE_ROOT:?set this to the Retro68 source checkout}"
+    : "${RETRO68_BUILD_DIR:?set this to the build directory}"
+    mkdir -p "$RETRO68_BUILD_DIR"
+    cd "$RETRO68_BUILD_DIR"
+    "$RETRO68_SOURCE_ROOT/build-toolchain.bash"
 
 The toolchain will be installed in the "toolchain" directory inside
 the build directory. All the commands are in `toolchain/bin`, so you might want
@@ -137,7 +140,7 @@ to add that to your `PATH`.
 If you're building this on a PowerMac running Mac OS X 10.4, tell the build script
 to use the gcc you've installed via tigerbrew:
 
-    ../Retro68/build-toolchain.bash --host-cxx-compiler=g++-7 --host-c-compiler=gcc-7
+    "$RETRO68_SOURCE_ROOT/build-toolchain.bash" --host-cxx-compiler=g++-7 --host-c-compiler=gcc-7
 
 ### Build options and recompiling
 

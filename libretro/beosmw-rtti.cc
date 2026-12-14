@@ -1,4 +1,4 @@
-/* Adapted from memsom/beos-powerpc-compiler, commit
+/* Adapted from memson/beos-powerpc-compiler, commit
    a5ba158db15b73e5fc1ffeb417ba431e74f59cac, runtime/beos-rtti.cc. */
 
 /* Itanium RTTI objects for the Metrowerks base classes.

@@ -38,6 +38,7 @@ using std::vector;
 using std::string;
 using std::ofstream;
 using std::ios_base;
+using std::ostream;
 
 bool verboseFlag = false;
 
@@ -185,7 +186,47 @@ static void WriteImportStub(const vector< pair<string, uint8_t> >& exportedSymbo
     }
 }
 
-void MakeImportLibrary(char *pefptr, size_t pefsize, fs::path dest, fs::path tmpdir)
+static string JsonString(const string& value)
+{
+    std::ostringstream escaped;
+    escaped << '"';
+    for (unsigned char c : value)
+    {
+        switch (c)
+        {
+            case '"': escaped << "\\\""; break;
+            case '\\': escaped << "\\\\"; break;
+            case '\b': escaped << "\\b"; break;
+            case '\f': escaped << "\\f"; break;
+            case '\n': escaped << "\\n"; break;
+            case '\r': escaped << "\\r"; break;
+            case '\t': escaped << "\\t"; break;
+            default:
+                if (c < 0x20)
+                    escaped << "\\u" << std::hex << std::setw(4)
+                            << std::setfill('0') << static_cast<unsigned int>(c)
+                            << std::dec;
+                else
+                    escaped << static_cast<char>(c);
+        }
+    }
+    escaped << '"';
+    return escaped.str();
+}
+
+static string OSTypeString(uint32_t value)
+{
+    string result(4, '\0');
+    result[0] = static_cast<char>(value >> 24);
+    result[1] = static_cast<char>(value >> 16);
+    result[2] = static_cast<char>(value >> 8);
+    result[3] = static_cast<char>(value);
+    return result;
+}
+
+void MakeImportLibrary(char *pefptr, size_t pefsize, fs::path dest, fs::path tmpdir,
+                       ostream *manifest = nullptr, const string& memberName = "",
+                       bool manifestOnly = false)
 {
     // Read copies so unaligned input and repeated reads are safe.
     auto requireRange = [](size_t offset, size_t length, size_t size) {
@@ -228,7 +269,7 @@ void MakeImportLibrary(char *pefptr, size_t pefsize, fs::path dest, fs::path tmp
 
     // Export keys follow the hash slots. Their high 16 bits give the exact
     // name length, including for aliases, packed names and padded strings.
-    // Adapted from memsom/retro68-beos commit 2898e5d9d1.
+    // Adapted from memson/retro68-beos commit 2898e5d9d1.
     if (info.exportHashTablePower >= 32)
         throw std::runtime_error("Invalid PEF export hash power");
     size_t hashSlots = size_t(1) << info.exportHashTablePower;
@@ -272,10 +313,24 @@ void MakeImportLibrary(char *pefptr, size_t pefsize, fs::path dest, fs::path tmp
     exportedSymbols.erase(std::unique(exportedSymbols.begin(), exportedSymbols.end()),
                           exportedSymbols.end());
 
-    WriteImportStub(exportedSymbols, dest, tmpdir);
+    if (manifest)
+    {
+        const string architecture = OSTypeString(containerHeader.architecture);
+        for (const auto& symbol : exportedSymbols)
+            *manifest << "{\"member\":" << JsonString(memberName)
+                      << ",\"architecture\":" << JsonString(architecture)
+                      << ",\"class\":" << static_cast<unsigned int>(symbol.second)
+                      << ",\"name\":" << JsonString(symbol.first) << "}\n";
+        if (!*manifest)
+            throw std::runtime_error("Failed writing PEF export manifest");
+    }
+
+    if (!manifestOnly)
+        WriteImportStub(exportedSymbols, dest, tmpdir);
 }
 
-bool MakeImportLibraryPlainPEF(fs::path path, fs::path libname)
+bool MakeImportLibraryPlainPEF(fs::path path, fs::path libname, ostream *manifest,
+                               bool manifestOnly)
 {
     ResourceFile resFile;
     bool readSuccess = resFile.read(path.string());
@@ -288,6 +343,13 @@ bool MakeImportLibraryPlainPEF(fs::path path, fs::path libname)
 
     std::vector<char> data(resFile.data.begin(), resFile.data.end());
 
+    if (manifestOnly)
+    {
+        MakeImportLibrary(data.data(), data.size(), fs::path(), fs::path(),
+                          manifest, path.filename().string(), true);
+        return true;
+    }
+
     fs::path tmpdir = libname.parent_path() / fs::unique_path("makeimport-tmp-%%%%-%%%%-%%%%-%%%%");
     fs::create_directory(tmpdir);
 
@@ -299,7 +361,8 @@ bool MakeImportLibraryPlainPEF(fs::path path, fs::path libname)
         // writes the right import library name.
         fs::path archiveTmp(tmpdir / "__archive.a");
         fs::path shlib_file(tmpdir / (ImportMemberName(path.filename().string(), 0) + ".o"));
-        MakeImportLibrary(data.data(), data.size(), shlib_file, tmpdir);
+        MakeImportLibrary(data.data(), data.size(), shlib_file, tmpdir,
+                          manifest, path.filename().string());
         RunCommand(ToolName("ar").c_str(),
                    std::vector<std::string> { "cq", archiveTmp.string(), shlib_file.string() });
         fs::rename(archiveTmp, libname);
@@ -313,7 +376,8 @@ bool MakeImportLibraryPlainPEF(fs::path path, fs::path libname)
     return true;
 }
 
-bool MakeImportLibraryMulti(fs::path path, fs::path libname)
+bool MakeImportLibraryMulti(fs::path path, fs::path libname, ostream *manifest,
+                            bool manifestOnly)
 {
     ResourceFile resFile;
     bool readSuccess = resFile.read(path.string());
@@ -372,6 +436,15 @@ bool MakeImportLibraryMulti(fs::path path, fs::path libname)
         return false;
     }
 
+    if (manifestOnly)
+    {
+        for (auto& member : members)
+            if (member.architecture == 'pwpc' || member.architecture == '\?\?\?\?')
+                MakeImportLibrary(member.data, member.length, fs::path(), fs::path(),
+                                  manifest, member.name, true);
+        return true;
+    }
+
     fs::path tmpdir = libname.parent_path() / fs::unique_path("makeimport-tmp-%%%%-%%%%-%%%%-%%%%");
     fs::create_directory(tmpdir);
     try
@@ -408,7 +481,7 @@ bool MakeImportLibraryMulti(fs::path path, fs::path libname)
 
                 fs::path shlib_file(tmpdir / (memberName + ".o"));
                 MakeImportLibrary(member.data, member.length,
-                                    shlib_file, tmpdir);
+                                    shlib_file, tmpdir, manifest, member.name);
                 arArguments.push_back(shlib_file.string());
             }
         }
@@ -492,11 +565,43 @@ try
     if(argc == 5 && argv[1] == std::string("--from-list"))
         return MakeImportLibraryFromList(argv[2], argv[3], argv[4]) ? 0 : 1;
 
-    if(argc != 3 && argc != 4 || (argc == 4 && argv[3] != std::string("--no-cfrg")))
+    if(argc < 3)
     {
-        cerr << "Usage: makeimport <peflib> <libname> [--no-cfrg]" << endl
+        cerr << "Usage: makeimport <peflib> <libname> [--no-cfrg]"
+             << " [--exports-jsonl FILE] [--exports-only]" << endl
              << "       makeimport --from-list <exports.txt> <shared-library-name> <libname>" << endl;
         return 1;
+    }
+
+    bool noCfrg = false;
+    bool manifestOnly = false;
+    string manifestPath;
+    for (int i = 3; i < argc; ++i)
+    {
+        if (argv[i] == std::string("--no-cfrg"))
+            noCfrg = true;
+        else if (argv[i] == std::string("--exports-only"))
+            manifestOnly = true;
+        else if (argv[i] == std::string("--exports-jsonl") && i + 1 < argc)
+            manifestPath = argv[++i];
+        else
+        {
+            cerr << "Unknown or incomplete option: " << argv[i] << endl;
+            return 1;
+        }
+    }
+
+    ofstream manifestFile;
+    ostream *manifest = nullptr;
+    if (!manifestPath.empty())
+    {
+        manifestFile.open(manifestPath.c_str());
+        if (!manifestFile)
+        {
+            cerr << "Could not write export manifest " << manifestPath << endl;
+            return 1;
+        }
+        manifest = &manifestFile;
     }
     
     int fd = open(argv[1], O_RDONLY, 0);
@@ -505,15 +610,20 @@ try
         perror(argv[1]);
         return 1;
     }
-
-    if (argc == 4)
+    if (manifestOnly && manifestPath.empty())
     {
-        if(!MakeImportLibraryPlainPEF(argv[1], argv[2]))
+        cerr << "--exports-only requires --exports-jsonl FILE" << endl;
+        return 1;
+    }
+
+    if (noCfrg)
+    {
+        if(!MakeImportLibraryPlainPEF(argv[1], argv[2], manifest, manifestOnly))
             return 1;
     }
     else
     {
-        if(!MakeImportLibraryMulti(argv[1], argv[2]))
+        if(!MakeImportLibraryMulti(argv[1], argv[2], manifest, manifestOnly))
             return 1;
     }
 

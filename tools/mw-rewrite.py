@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Adapted from memsom/beos-powerpc-compiler, a5ba158db15b73e5fc1ffeb417ba431e74f59cac.
+# Adapted from memson/beos-powerpc-compiler, a5ba158db15b73e5fc1ffeb417ba431e74f59cac.
 """Rewrite GCC C++ names in an XCOFF object to Metrowerks names.
 
 The BeOS libraries export Metrowerks-mangled C++ symbols.  Instead of
@@ -10,13 +10,17 @@ the XCOFF symbol table.  Relocations refer to symbol table indexes, so they
 need no changes.
 
 Usage:
-    mw-rewrite.py INPUT.o OUTPUT.o --database signatures.txt [--report]
+    mw-rewrite.py INPUT.o OUTPUT.o --database signatures.txt [--report] [--strict]
 
 The signature database is generated from the import archives for the SDK
-being used. NM and CXXFILT may be set in the environment.
+being used. It accepts legacy two-column rows and candidate rows of the form
+<normalized signature> TAB <Metrowerks symbol> TAB <provider>. Ambiguous
+matches are reported and left unchanged; --strict makes them fatal. NM and
+CXXFILT may be set in the environment.
 """
 
 import glob
+import json
 import os
 import re
 import struct
@@ -55,9 +59,13 @@ def load_database(path):
 	database = {}
 	with open(path, encoding="utf-8") as file:
 		for line in file:
-			key, sep, symbol = line.rstrip("\n").partition("\t")
-			if sep and key and symbol:
-				database[key] = symbol
+			fields = line.rstrip("\n").split("\t")
+			if len(fields) >= 2 and fields[0] and fields[1]:
+				key, symbol = fields[:2]
+				provider = fields[2] if len(fields) >= 3 else "(legacy database)"
+				candidate = (symbol, provider)
+				if candidate not in database.setdefault(key, []):
+					database[key].append(candidate)
 	return database
 
 def demangle_itanium(name):
@@ -157,7 +165,37 @@ def build_database(libs):
 			demangled = mw.demangle(symbol)
 			if demangled is None:
 				continue
-			database.setdefault(normalize(demangled), symbol)
+			key = normalize(demangled)
+			candidate = (symbol, os.path.basename(path))
+			if candidate not in database.setdefault(key, []):
+				database[key].append(candidate)
+	return database
+
+
+def build_database_from_manifest(path):
+	with open(path, encoding="utf-8") as file:
+		manifest = json.load(file)
+	if manifest.get("format") != 1 or not isinstance(manifest.get("libraries"), dict):
+		raise ValueError("unsupported native export manifest")
+	database = {}
+	for library, details in sorted(manifest["libraries"].items()):
+		library_hash = details.get("sha256")
+		if not library_hash:
+			raise ValueError("export manifest is missing hash for %s" % library)
+		for exported in details.get("exports", []):
+			symbol = exported.get("name")
+			if not symbol:
+				continue
+			demangled = mw.demangle(symbol)
+			if demangled is None:
+				continue
+			key = normalize(demangled)
+			provider = "%s:%s[class=%s;sha256=%s]" % (
+				library, exported.get("member", ""), exported.get("class", "?"),
+				library_hash)
+			candidate = (symbol, provider)
+			if candidate not in database.setdefault(key, []):
+				database[key].append(candidate)
 	return database
 
 
@@ -245,6 +283,7 @@ def main(argv):
 	output_path = argv[2]
 	libs = None
 	report = False
+	strict = False
 	db_path = None
 	i = 3
 	while i < len(argv):
@@ -258,6 +297,9 @@ def main(argv):
 			i += 2
 		elif argv[i] == "--report":
 			report = True
+			i += 1
+		elif argv[i] == "--strict":
+			strict = True
 			i += 1
 		else:
 			print("unknown option", argv[i], file=sys.stderr)
@@ -281,6 +323,8 @@ def main(argv):
 	names = {}
 	mapped = 0
 	unmapped = []
+	ambiguous = []
+	multiple_providers = []
 	for symbol in symbols:
 		name = symbol.name
 		dot = name.startswith(".")
@@ -307,10 +351,22 @@ def main(argv):
 					print("%-40s -> %s" % (name, names[symbol.name]))
 			continue
 		mw_symbol = None
+		matched_ambiguously = False
 		for variant in signature_variants(demangled):
-			mw_symbol = database.get(variant)
-			if mw_symbol is not None:
+			candidates = database.get(variant, [])
+			unique_symbols = sorted(set(symbol for symbol, _ in candidates))
+			if len(unique_symbols) == 1:
+				mw_symbol = unique_symbols[0]
+				providers = sorted(set(provider for _, provider in candidates))
+				if len(providers) > 1:
+					multiple_providers.append((name, variant, mw_symbol, providers))
 				break
+			if len(unique_symbols) > 1:
+				ambiguous.append((name, demangled, variant, candidates))
+				matched_ambiguously = True
+				break
+		if matched_ambiguously:
+			continue
 		if mw_symbol is None:
 			unmapped.append((name, demangled))
 			continue
@@ -325,6 +381,19 @@ def main(argv):
 			file=sys.stderr)
 		for name, demangled in unmapped[:20]:
 			print("  %s  (%s)" % (name, demangled), file=sys.stderr)
+	if ambiguous:
+		print("warning: %d C++ symbols have ambiguous MW matches:" % len(ambiguous),
+			file=sys.stderr)
+		for name, demangled, variant, candidates in ambiguous:
+			print("  %s  (%s; key %s)" % (name, demangled, variant), file=sys.stderr)
+			for symbol, provider in candidates:
+				print("    %s from %s" % (symbol, provider), file=sys.stderr)
+		if strict:
+			return 1
+	if report:
+		for name, key, mw_symbol, providers in multiple_providers:
+			print("provider candidates for %s (%s -> %s): %s" %
+				(name, key, mw_symbol, ", ".join(providers)))
 
 	output = obj.rewrite(names)
 	with open(output_path, "wb") as file:

@@ -5,6 +5,7 @@ CMakeLists.txt.user
 InterfacesAndLibraries
 .DS_Store
 .vscode
+__pycache__/
 /result
 /result-*
 /build

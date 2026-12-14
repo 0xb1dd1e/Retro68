@@ -30,6 +30,7 @@ along with GCC; see the file COPYING3.  If not see
 #include "system.h"
 #include "coretypes.h"
 #include "target.h"
+#include "tm.h"
 #include "c-family/c-target.h"
 #include "cp-tree.h"
 #include "timevar.h"
@@ -20516,6 +20517,15 @@ finish_function (bool inline_p)
      current_function_decl, so cope.  */
   if (fndecl == NULL_TREE || fndecl == error_mark_node)
     return error_mark_node;
+
+#ifdef TARGET_BEOS_MW_IMPORT_NAMES
+  /* An import declaration can retain DECL_EXTERNAL while its body is being
+     parsed.  Reject it here, after C++ has committed to defining the function.  */
+  if (DECL_EXTERNAL (fndecl)
+      && lookup_attribute ("beos_mw_import", DECL_ATTRIBUTES (fndecl)))
+    error_at (DECL_SOURCE_LOCATION (fndecl),
+	      "%<beos_mw_import%> cannot be applied to a definition");
+#endif
 
   if (!DECL_OMP_DECLARE_REDUCTION_P (fndecl))
     finish_lambda_scope ();

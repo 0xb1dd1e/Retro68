@@ -1,5 +1,5 @@
 /*
- * Experimental emulator test adapted from memsom/beos-powerpc-compiler
+ * Experimental GUI callback probe adapted from memson/beos-powerpc-compiler
  * a5ba158db15b73e5fc1ffeb417ba431e74f59cac, tests/native/fieldapp.cpp.
  * Synthetic input exercises translated virtual dispatch without requiring
  * an interactive emulator window.
@@ -11,9 +11,9 @@
 #include <Window.h>
 #include <stdio.h>
 
-class FieldView : public BView {
+class CallbackView : public BView {
 public:
-    FieldView(BRect frame)
+    CallbackView(BRect frame)
         : BView(frame, "fieldview", B_FOLLOW_ALL, B_WILL_DRAW),
           draws(0), mouse(0), keys(0), point(0, 0), key(0) { }
 
@@ -29,7 +29,7 @@ public:
         if (message->what == 'go') {
             KeyDown("y", 1);
         } else if (message->what == 'repo') {
-            printf("fieldapp draws=%d mouse=%d keys=%d point=%.0f,%.0f key=%c\n",
+            printf("gui-callbacks draws=%d mouse=%d keys=%d point=%.0f,%.0f key=%c\n",
                    draws, mouse, keys, point.x, point.y, key ? key : '?');
             be_app->PostMessage(B_QUIT_REQUESTED);
         } else {
@@ -43,20 +43,20 @@ private:
     char key;
 };
 
-class FieldWindow : public BWindow {
+class CallbackWindow : public BWindow {
 public:
-    FieldWindow() : BWindow(BRect(50, 50, 320, 220), "fieldapp",
+    CallbackWindow() : BWindow(BRect(50, 50, 320, 220), "gui-callbacks",
                             B_TITLED_WINDOW, 0) { }
     bool QuitRequested() override { return true; }
 };
 
-class FieldApplication : public BApplication {
+class CallbackApplication : public BApplication {
 public:
-    FieldApplication() : BApplication("application/x-retro68-fieldapp") { }
+    CallbackApplication() : BApplication("application/x-retro68-gui-callbacks") { }
     void ReadyToRun() override
     {
-        FieldWindow *window = new FieldWindow;
-        FieldView *view = new FieldView(window->Bounds());
+        CallbackWindow *window = new CallbackWindow;
+        CallbackView *view = new CallbackView(window->Bounds());
         window->AddChild(view);
         window->Show();
 
@@ -73,7 +73,7 @@ public:
 
 int main()
 {
-    FieldApplication application;
+    CallbackApplication application;
     application.Run();
     return 0;
 }

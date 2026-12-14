@@ -40,6 +40,14 @@
    flag.  Keep the normal GCC calling convention when it is disabled.  */
 #define TARGET_BEOS_MW_DTORS flag_metrowerks_abi
 #define TARGET_BEOS_MW_VTABLE flag_metrowerks_abi
+#define TARGET_BEOS_MW_IMPORT_NAMES flag_metrowerks_abi
+
+/* Exact native import names are attached only to reviewed SDK declarations.
+   The RS/6000 assembler-name hook honors this attribute when the experimental
+   Metrowerks option is enabled.  */
+#define SUBTARGET_ATTRIBUTE_TABLE \
+  { "beos_mw_import", 1, 1, true, false, false, false, \
+    rs6000_handle_beos_mw_import_attribute, NULL }
 
 /* --no-check-sections  :   sections overlap on purpose!
 */

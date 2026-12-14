@@ -1,4 +1,4 @@
-/* Ported from memsom/beos-powerpc-compiler a5ba158db15b73e5fc1ffeb417ba431e74f59cac. */
+/* Ported from memson/beos-powerpc-compiler a5ba158db15b73e5fc1ffeb417ba431e74f59cac. */
 /* PEF shared-library construction and destruction.
  *
  * MakePEF records these functions in the loader header's init/term

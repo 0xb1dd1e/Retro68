@@ -46,9 +46,9 @@
       - _fstat_r fills in only st_mode (character device if the descriptor is
         a terminal, regular file otherwise) and st_blksize. That is all
         newlib's stdio needs. struct stat differs between newlib and BeOS and
-        is not translated yet, so fstat()/stat() give no size or times.
+        is translated by _stat_r below, but fstat() still gives no size or times.
       - Only the stubs that stdio, malloc and process exit need are provided.
-        _stat_r, _link_r, _times_r, ... are missing and will show up as
+        _link_r, _times_r, ... are missing and will show up as
         undefined symbols when something uses them. (_gettimeofday_r, which
         time() needs, is provided.)
       - The image search assumes libroot's image ID is below 512 (it is loaded
@@ -283,6 +283,58 @@ int _fstat_r(struct _reent *r, int fd, struct stat *st)
     memset(st, 0, sizeof *st);
     st->st_mode = _isatty_r(r, fd) ? (S_IFCHR | 0620) : (S_IFREG | 0644);
     st->st_blksize = 1024;
+    return 0;
+}
+
+/* R5 sys/stat.h uses a 60-byte, four-byte-aligned record. Offsets were
+   confirmed with native mwcc on the physical BeBox (2026-12-13):
+   dev=0, ino=4, mode=12, nlink=16, uid=20, gid=24,
+   size=28, rdev=36, blksize=40, atime=44, mtime=48, ctime=52, crtime=56.
+   Use memcpy for the 64-bit fields, which are only four-byte aligned.
+   Check representability instead of silently truncating native metadata. */
+int _stat_r(struct _reent *r, const char *path, struct stat *st)
+{
+    static int (*fn)(const char *, void *);
+    unsigned char native[60] __attribute__((aligned(4)));
+    long dev, rdev, links, atime, mtime, ctime;
+    unsigned long mode, uid, gid, blocksize;
+    long long inode, size;
+    LIBROOT_FN(fn, "stat");
+    if (!fn)
+        return fail(r, ENOSYS);
+    if (fn(path, native) < 0)
+        return fail_from_libroot(r);
+    memcpy(&dev, native, 4);
+    memcpy(&inode, native + 4, 8);
+    memcpy(&mode, native + 12, 4);
+    memcpy(&links, native + 16, 4);
+    memcpy(&uid, native + 20, 4);
+    memcpy(&gid, native + 24, 4);
+    memcpy(&size, native + 28, 8);
+    memcpy(&rdev, native + 36, 4);
+    memcpy(&blocksize, native + 40, 4);
+    memcpy(&atime, native + 44, 4);
+    memcpy(&mtime, native + 48, 4);
+    memcpy(&ctime, native + 52, 4);
+    memset(st, 0, sizeof *st);
+    st->st_dev = dev;
+    st->st_ino = inode;
+    st->st_mode = mode;
+    st->st_nlink = links;
+    st->st_uid = uid;
+    st->st_gid = gid;
+    st->st_rdev = rdev;
+    st->st_size = size;
+    if ((long) st->st_dev != dev || (long long) st->st_ino != inode
+        || (unsigned long) st->st_mode != mode || (long) st->st_nlink != links
+        || (unsigned long) st->st_uid != uid || (unsigned long) st->st_gid != gid
+        || (long) st->st_rdev != rdev || (long long) st->st_size != size)
+        return fail(r, EOVERFLOW);
+    st->st_blksize = blocksize;
+    st->st_blocks = size / 512 + ((size % 512) != 0);
+    st->st_atime = atime;
+    st->st_mtime = mtime;
+    st->st_ctime = ctime;
     return 0;
 }
 

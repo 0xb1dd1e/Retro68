@@ -385,9 +385,10 @@ build_call_a (tree function, int n, tree *argarray)
   function = build_call_array_loc (input_location,
 				   result_type, function, n, argarray);
 
-  /* Adapted from memsom/retro68-beos commits 29a5c98c20 and 7e2474ac19.
-     Metrowerks destructors take a hidden argument after this, with 0 for
-     destruction and 2 for destruction followed by deallocation.  */
+  /* Ported from memson/retro68-beos commits 29a5c98c20 and 7e2474ac19:
+     this GCC call-lowering path passes 0 for ordinary destruction and 2
+     for a deleting-destructor call.  The runtime bridge separately handles
+     signed native flag values, including negative values.  */
   if (TARGET_BEOS_MW_DTORS)
     {
       tree callee = get_callee_fndecl (function);

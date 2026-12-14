@@ -16,12 +16,14 @@ offset-four objects, RTTI and concurrent construction. See `BEOS-MW-ABI.md`
 for build instructions and current limitations.
 
 The separate host test `test_mw_destructor_flags.py` executes the extracted
-Metrowerks `BString` destructor in Unicorn’s PowerPC emulator. Run it from
-the Retro68 root with an extracted library and its matching `.xMAP` file,
+Metrowerks `BString` destructor in Unicorn’s PowerPC emulator. Set
+`RETRO68_SOURCE_ROOT` to this checkout and `BEOS_LIBBE` to the extracted
+library, then run it with the matching `.xMAP` file:
 
 ```sh
-/usr/bin/python3 BeBoxTests/test_mw_destructor_flags.py \
-    ../../extracted/bebox-live/lib/libbe.so
+: "${RETRO68_SOURCE_ROOT:?set this to the Retro68 source checkout}"
+: "${BEOS_LIBBE:?set this to the extracted libbe.so file}"
+python3 "$RETRO68_SOURCE_ROOT/BeBoxTests/test_mw_destructor_flags.py" "$BEOS_LIBBE"
 ```
 
 Use `--map PATH` if the symbol map is elsewhere. The host Python interpreter
@@ -51,22 +53,53 @@ emulation, without running BeOS or testing the real allocator or hardware.
 These `ctest` cases exercise the default GCC ABI and do not include the
 experimental native C++ workflow. A separate emulator run has loaded `libbe`
 and run a small `BApplication` with a `BWindow` and `BView`; see
-[`BEOS-MW-ABI.md`](../BEOS-MW-ABI.md) and [`tools/README.md`](../tools/README.md).
+`BEOS-MW-ABI.md` and `tools/README.md`.
 Shared-image lifecycle and cross-image exception handling remain experimental
 and are tracked separately from this default-ABI suite.
 
-The manual experimental emulator fixtures in `src/` include
+The manual experimental BeOS fixtures in `src/` include
 `mw_native_secondary_rtti.cpp` (native `BFile` secondary-base casts) and
-`mw_exceptions_cross.cpp` (cross-image exceptions through add-on unload/reload).
+`mw_exceptions_cross.cpp` (cross-image exceptions through add-on unload/reload),
+plus `mw_destructor_paths.cpp` (GCC-derived BMessage destruction through a
+primary native and secondary GCC base), `mw_native_metadata.cpp` (BFile and
+BDirectory native secondary-base offsets and casts), and
+`mw_native_secondary_destructor.cpp` (signed flag dispatch through a translated
+native secondary destructor slot using a synthetic Metrowerks-shaped table).
 They are not registered in the default `ctest` suite; build them with the
 experimental workflow described in `tools/README.md`.
+
+To reproduce the secondary destructor check on a live BeBox session:
+
+```sh
+: "${RETRO68_SOURCE_ROOT:?set this to the Retro68 source checkout}"
+: "${RETRO68_TOOLCHAIN:?set this to the installed BeBox toolchain}"
+: "${BEOS_SDK_ROOT:?set this to the prepared R5 SDK}"
+: "${RETRO68_BUILD_DIR:?set this to a writable output directory}"
+: "${BEBOX_TOOLS:?set this to the BeBox project tools directory}"
+python3 "$RETRO68_SOURCE_ROOT/tools/beos-cxx.py" \
+    --sdk "$BEOS_SDK_ROOT" --toolchain "$RETRO68_TOOLCHAIN" -- \
+    "$RETRO68_SOURCE_ROOT/BeBoxTests/src/mw_native_secondary_destructor.cpp" \
+    -o "$RETRO68_BUILD_DIR/beos-mw-native-secondary-destructor.pef"
+python3 "$BEBOX_TOOLS/bebox_session.py" run --timeout 20 \
+    "mkdir -p /boot/home/retro68-tests"
+python3 "$BEBOX_TOOLS/bebox_xfer.py" cp \
+    "$RETRO68_BUILD_DIR/beos-mw-native-secondary-destructor.pef" \
+    bebox:/boot/home/retro68-tests/
+python3 "$BEBOX_TOOLS/bebox_session.py" run --timeout 40 \
+    "chmod +x /boot/home/retro68-tests/beos-mw-native-secondary-destructor.pef && /boot/home/retro68-tests/beos-mw-native-secondary-destructor.pef"
+```
+
+Expected output: `secondary-dtor PASS flags=-1,0,1,2,-32768,65535,65536,65537`.
 
 ## What you need
 
 1. **The toolchain, built with BeBox support**, and its `bin` directory on your `PATH`:
 
-       mkdir Retro68-build && cd Retro68-build
-       ../Retro68/build-toolchain.bash --bebox
+       : "${RETRO68_SOURCE_ROOT:?set this to the Retro68 source checkout}"
+       : "${RETRO68_BUILD_DIR:?set this to the build directory}"
+       mkdir -p "$RETRO68_BUILD_DIR"
+       cd "$RETRO68_BUILD_DIR"
+       "$RETRO68_SOURCE_ROOT/build-toolchain.bash" --bebox
 
    (add `--no-68k --no-ppc` to build only the BeBox part). This builds
    `powerpc-be-beos-gcc`/`g++`, the libraries, the import library for libroot
@@ -86,7 +119,8 @@ experimental workflow described in `tools/README.md`.
     export BEBOX_HOST=192.168.77.2        # address of the BeOS machine
     export BEBOX_USER=<login>
     export BEBOX_PASSWORD=<password>      # environment only, never a command line
-    cd Retro68-build/build-target-bebox
+    : "${RETRO68_BUILD_DIR:?set this to the build directory}"
+    cd "$RETRO68_BUILD_DIR/build-target-bebox"
     ctest
 
 Expected: `100% tests passed out of 6` (about 5 seconds per test, mostly
@@ -112,8 +146,11 @@ the guest's FTP (21) and telnet (23) ports to the host:
 
 ### One program by hand
 
-    python3 ../../BeBoxTests/run_on_beos.py \
-        --binary BeBoxTests/hello.pef --expected ../../BeBoxTests/expected/hello.txt --show
+    : "${RETRO68_SOURCE_ROOT:?set this to the Retro68 source checkout}"
+    : "${RETRO68_BUILD_DIR:?set this to the build directory}"
+    python3 "$RETRO68_SOURCE_ROOT/BeBoxTests/run_on_beos.py" \
+        --binary "$RETRO68_BUILD_DIR/build-target-bebox/BeBoxTests/hello.pef" \
+        --expected "$RETRO68_SOURCE_ROOT/BeBoxTests/expected/hello.txt" --show
 
 `run_on_beos.py --help` lists all options. Exit status 0 is a pass, 1 a
 failure (the output and the expected text are printed), 77 a skip.

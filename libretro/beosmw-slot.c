@@ -1,4 +1,4 @@
-/* Virtual slot lookup adapted from memsom/beos-powerpc-compiler,
+/* Virtual slot lookup adapted from memson/beos-powerpc-compiler,
    a5ba158db15b73e5fc1ffeb417ba431e74f59cac, runtime/beos-crt0.s.
    C callers and return values use the existing AIX function descriptors.  */
 

@@ -1116,6 +1116,11 @@ static bool rs6000_debug_legitimate_address_p (machine_mode, rtx, bool,
 static tree rs6000_handle_longcall_attribute (tree *, tree, tree, int, bool *);
 static tree rs6000_handle_altivec_attribute (tree *, tree, tree, int, bool *);
 static tree rs6000_handle_struct_attribute (tree *, tree, tree, int, bool *);
+#ifdef TARGET_BEOS_MW_IMPORT_NAMES
+static tree rs6000_handle_beos_mw_import_attribute (tree *, tree, tree, int,
+							   bool *);
+static tree rs6000_beos_merge_decl_attributes (tree, tree);
+#endif
 static tree rs6000_builtin_vectorized_libmass (combined_fn, tree, tree);
 static void rs6000_emit_set_long_const (rtx, HOST_WIDE_INT, int * = nullptr);
 static int rs6000_memory_move_cost (machine_mode, reg_class_t, bool);
@@ -20773,6 +20778,86 @@ rs6000_handle_struct_attribute (tree *node, tree name,
   return NULL_TREE;
 }
 
+#ifdef TARGET_BEOS_MW_IMPORT_NAMES
+/* Validate an explicit BeOS native import binding.  The string is the exact
+   Metrowerks assembler name generated from the SDK export inventory.  */
+static tree
+rs6000_handle_beos_mw_import_attribute (tree *node, tree name, tree args,
+					int, bool *no_add_attrs)
+{
+  if (TREE_CODE (*node) != FUNCTION_DECL && TREE_CODE (*node) != VAR_DECL)
+    {
+      error_at (DECL_SOURCE_LOCATION (*node),
+		"%qE attribute applies only to function or variable declarations",
+		name);
+      *no_add_attrs = true;
+      return NULL_TREE;
+    }
+
+  tree value = TREE_VALUE (args);
+  if (TREE_CODE (value) != STRING_CST || TREE_STRING_LENGTH (value) <= 1)
+    {
+      error_at (DECL_SOURCE_LOCATION (*node),
+		"%qE attribute requires a nonempty string argument", name);
+      *no_add_attrs = true;
+      return NULL_TREE;
+    }
+
+  /* TREE_STRING_LENGTH includes the final terminator.  Reject an embedded
+     NUL because the assembler-name hook must not silently truncate a binding.  */
+  if (memchr (TREE_STRING_POINTER (value), '\0',
+	      TREE_STRING_LENGTH (value) - 1) != NULL)
+    {
+      error_at (DECL_SOURCE_LOCATION (*node),
+		"%qE attribute argument contains an embedded NUL", name);
+      *no_add_attrs = true;
+      return NULL_TREE;
+    }
+
+  if (!DECL_EXTERNAL (*node))
+    {
+      error_at (DECL_SOURCE_LOCATION (*node),
+		"%qE attribute requires an external import declaration", name);
+      *no_add_attrs = true;
+    }
+  return NULL_TREE;
+}
+
+/* Reject conflicting import spellings when GCC merges redeclarations.  */
+static tree
+rs6000_beos_merge_decl_attributes (tree olddecl, tree newdecl)
+{
+  tree old_attr = lookup_attribute ("beos_mw_import", DECL_ATTRIBUTES (olddecl));
+  tree new_attr = lookup_attribute ("beos_mw_import", DECL_ATTRIBUTES (newdecl));
+
+  /* Assembler names are cached on declarations.  If the import marker arrives
+     after an earlier use forced the ordinary GCC name, it is too late to
+     replace that name reliably.  */
+  if (!old_attr && new_attr && DECL_ASSEMBLER_NAME_SET_P (olddecl))
+    error_at (DECL_SOURCE_LOCATION (newdecl),
+	      "%<beos_mw_import%> must appear on the first declaration");
+
+  if (old_attr && new_attr)
+    {
+      tree old_value = TREE_VALUE (TREE_VALUE (old_attr));
+      tree new_value = TREE_VALUE (TREE_VALUE (new_attr));
+      if (simple_cst_equal (old_value, new_value) != 1)
+	error_at (DECL_SOURCE_LOCATION (newdecl),
+		  "conflicting %<beos_mw_import%> names on redeclaration");
+    }
+
+  if ((old_attr || new_attr)
+      && (!DECL_EXTERNAL (newdecl)
+	  || (TREE_CODE (newdecl) == FUNCTION_DECL
+	      && DECL_INITIAL (newdecl) != NULL_TREE)))
+    error_at (DECL_SOURCE_LOCATION (newdecl),
+	      "%<beos_mw_import%> cannot be applied to a definition");
+
+  return merge_attributes (DECL_ATTRIBUTES (olddecl),
+			   DECL_ATTRIBUTES (newdecl));
+}
+#endif
+
 static bool
 rs6000_ms_bitfield_layout_p (const_tree record_type)
 {
@@ -28573,6 +28658,26 @@ rs6000_mangle_function_version_assembler_name (tree decl, tree id)
 static tree
 rs6000_mangle_decl_assembler_name (tree decl, tree id)
 {
+#ifdef TARGET_BEOS_MW_IMPORT_NAMES
+  /* BeOS SDK declarations carry an exact, reviewed import spelling.  Keep
+     this limited to external declarations; definitions and all unmarked
+     declarations retain the normal GCC assembler name.  */
+  if (TARGET_BEOS_MW_IMPORT_NAMES && DECL_EXTERNAL (decl))
+    {
+      tree import_attr = lookup_attribute ("beos_mw_import",
+						   DECL_ATTRIBUTES (decl));
+      if (import_attr)
+	{
+	  tree args = TREE_VALUE (import_attr);
+	  tree value = args ? TREE_VALUE (args) : NULL_TREE;
+	  if (value && TREE_CODE (value) == STRING_CST
+	      && TREE_STRING_LENGTH (value) > 1)
+	    return get_identifier_with_length (TREE_STRING_POINTER (value),
+					       TREE_STRING_LENGTH (value) - 1);
+	}
+    }
+#endif
+
   /* Handle complex multiply/divide.  For IEEE 128-bit, use __mulkc3 or
      __divkc3 and for IBM 128-bit use __multc3 and __divtc3.  */
   if (TARGET_FLOAT128_TYPE
@@ -29373,6 +29478,11 @@ rs6000_opaque_type_invalid_use_p (gimple *stmt)
 
   return false;
 }
+
+#ifdef TARGET_BEOS_MW_IMPORT_NAMES
+#undef TARGET_MERGE_DECL_ATTRIBUTES
+#define TARGET_MERGE_DECL_ATTRIBUTES rs6000_beos_merge_decl_attributes
+#endif
 
 #undef TARGET_DOCUMENTATION_NAME
 #define TARGET_DOCUMENTATION_NAME "PowerPC"

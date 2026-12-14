@@ -3,7 +3,9 @@
 The BeOS GCC 16 target supports an opt-in compiler/runtime bridge through
 `-fmetrowerks-abi`. Ordinary GCC compilation and linking retain the existing
 ABI. The bridge is experimental. The `tools/` workflow prepares a separate R5
-header/import SDK and rewrites native import names at the object boundary.
+header/import SDK. Its default path uses compiler-emitted names for marked
+native imports; `--rewrite-imports` keeps the object-rewrite compatibility
+path available for APIs without reviewed bindings.
 An emulator test has loaded `libbe` and run a small BApplication/BWindow/BView
 program through its draw, mouse and key callbacks.
 
@@ -22,12 +24,14 @@ and base lists, translated tables, and casts to void. Failed translated
 BMessage casts preserve null before pointer adjustment, allowing failed
 reference casts to reach `__cxa_bad_cast`.
 
-On BeOS, this option retains Itanium symbol names in XCOFF. The old behavior
-of merely dropping `_Z` generated invalid digit-leading labels. `mw-rewrite.py`
-maps undefined C++ references against a signature database built from the
-matching R5 import archives. It preserves existing XCOFF string offsets,
-including auxiliary symbol records, and leaves GCC allocation operators with
-the GCC runtime.
+On BeOS, unmarked declarations retain Itanium symbol names in XCOFF. The old
+behavior of merely dropping `_Z` generated invalid digit-leading labels.
+Marked native imports use the exact MW spelling recorded by the prepared
+header. `mw-rewrite.py` remains an opt-in compatibility path for declarations
+without those reviewed bindings. It maps undefined C++ references against a
+signature database built from the matching R5 import archives, preserves
+existing XCOFF string offsets including auxiliary symbol records, and leaves
+GCC allocation operators with the GCC runtime.
 
 The link specification adds `-lretrobeosmw -lsupc++` inside the existing
 library group when the option is enabled. CMake builds `libretrobeosmw.a`
@@ -84,7 +88,7 @@ reference casts, casts to void, and rejection of native virtual inheritance.
 The source tests compiled and assembled at `-O0` and `-O2` with the scratch
 compiler. Their dump assertions were checked directly because DejaGnu was
 unavailable at first. DejaGnu is now installed; the six BeOS tests in
-`g++.target/powerpc` pass in the target GCC build (19 expected passes,
+`g++.target/powerpc` pass in the target GCC build (20 expected passes,
 including dump and assembler checks). Re-run them with:
 
 ```sh
@@ -96,8 +100,8 @@ Default `cxx_basic` and `cxx_exceptions` assembly matched the installed
 compiler at both optimization levels. Both programs linked and
 converted to PEF with the option enabled. A wrapper-built BMessage/BString
 program also ran on the emulator, and a native `BApplication` reached its
-window, draw, synthetic mouse and key callbacks. The test records are in
-`/tmp/retro68-libbe-tests/` for this run.
+window, draw, synthetic mouse and key callbacks. The test records were kept in
+a temporary host-side directory for that run.
 
 The host runtime test passed under AddressSanitizer and UndefinedBehaviorSanitizer.
 The BeOS runtime libraries built through the target CMake configuration.
@@ -110,7 +114,7 @@ Installed tools were not replaced.
 ## Remaining work
 
 The native import-name and header-preparation workflow is implemented and has
-passed an emulator fieldapp run. The shared-image lifecycle emulator check
+passed the GUI callback fixture on the emulator. The shared-image lifecycle emulator check
 also passed: an add-on constructor ran, its export was called, and its
 destructor ran during unload. The shared unwinder passed self-catch and both
 cross-image directions in the emulator: the main image caught an add-on throw,
@@ -133,16 +137,67 @@ passed casts from its secondary `BPositionIO` subobject to `BNode`,
 `BStatable`, and `BFile`, plus the sibling-base and complete-object casts. It
 used the scratch compiler built from this source tree: the installed compiler
 was stale and emitted native C++ import names the rewriter could not map.
-Physical BeBox qualification remains pending.
+Seven focused direct-import PEFs ran on the physical BeBox: the BFile secondary-base
+RTTI probe, BMessage/BFile calls, the Position update, the AddPoint update, the
+data-import probe, the FindInt32 read-after-write probe, and the BString
+overload update. The latest calls `BString(const char*)`,
+`AddString(const BString&)`, and `~BString()`. It passes on hardware and in
+the emulator. It prints
+`native-imports status=0 find=0 found=7 point=0 string=0 readable=1 position=0 app=0`; its
+compatibility comparison reports zero rewrites. The base prepared SDK has fifteen reviewed bindings, including the `be_app`
+data export, both `AddString` overloads, and BString construction/destruction.
+
+On 2026-12-14, physical BeBox probes passed destruction of a GCC class derived
+from BMessage through its primary BMessage pointer and a secondary GCC Tail
+pointer (one derived destructor call and one object free per path). A separate
+physical BeBox probe on 2026-12-14 called the translated native secondary
+destructor slot using a synthetic Metrowerks-shaped table. It passed complete
+versus deleting dispatch for flags `-1`, `0`, `1`, `2`, `-32768`, `65535`,
+`65536`, and `65537`. BFile and
+BDirectory probes reported 48-byte native secondary-base offsets for each,
+with casts to the primary base and complete object passing. Shared-image
+init/term passed: the add-on initializer ran, its export returned 42, and its
+term hook ran on unload (`B_OK`). Cross-image exception handling passed
+self-catch, both image directions, handling after unload, and unload/reload;
+both unloads returned `B_OK`. The probes and outcomes are also recorded in the
+project's `notes/verify-on-hardware.md`.
+
+The install-time GCC-plugin prepass scans all SDK kits and, on the inspected
+R5 SDK, adds 6,690 binding records across all 19 libraries to the fifteen base
+bindings, for 6,705 total. It uses attributes for 6,187 C++ imports and records
+503 exact C names without redundant attributes. Its report lists 2 aggregate
+header scan failures, 176 ineligible declarations, 186 unresolved declarations,
+and 8,673 unmatched provider export rows. The complete export manifest and
+import archives still retain all 15,378 PEF export rows. All seven focused
+direct PEFs and the five SDK-prepass probes pass on the physical BeBox and in
+the emulator; the expanded SDK Media Kit direct link also passes on hardware.
+The bindings target the
+hash-matched R5 `libbe.so` (`433c375cc6648a4ad483c60074f9a81c6fbc99d52b123ab6deb9214fb35d0adc`)
+and `libroot.so` (`52a4519c99b71b99f9bf5aa7e76d7b8692f872ea48747b1eb3d4649cbbdc10b8`).
+Declarations without a generated binding continue through the compatibility
+rewriter when needed; the report makes those gaps explicit. GCC-plugin binding
+generation does not require Clang. The wrapper rejects
+the installed stale `MakePEF`, which encoded `be_app` as a TVector import, and
+accepts the source-built converter, which emits the manifest's data class.
+The clean expanded SDK passed all five `test-beos-sdk.py` probes on the
+physical BeBox: BMessage/BString/BFile/data calls, secondary-base RTTI, GUI
+callbacks, and network/C/scoped-data/Media Kit imports in both header orders.
+Each build had zero rewrite changes, and every run checked output and exit
+status. The wrapper also validates header/provider hashes and exact exports. The compatibility
+rewriter remains available for unresolved declarations and exports without
+header matches.
 
 ## Provenance
 
-Compiler changes were ported from `memsom/retro68-beos`, comparing base
-`862dd1e94144de5a5842f7a683870a098045a1eb` with tip
-`2898e5d9d1db4e1ddaa537949088829d3402b239`. The existing destructor port
-records commits `29a5c98c20` and `7e2474ac19` separately.
+The native C++ compiler changes were ported from `memson/retro68-beos`,
+comparing base `862dd1e94144de5a5842f7a683870a098045a1eb` with tip
+`2898e5d9d1db4e1ddaa537949088829d3402b239`. Destructor call lowering was
+ported separately from commits `29a5c98c20` and `7e2474ac19`; this GCC port
+emits 0 for ordinary destruction and 2 for virtual deleting-destructor calls.
+The native BString flag test covers signed input values such as -1, which are
+handled by the runtime bridge and are not emitted by these call-lowering paths.
 
-Runtime sources were adapted from `memsom/beos-powerpc-compiler`, commit
+Runtime sources were adapted from `memson/beos-powerpc-compiler`, commit
 `a5ba158db15b73e5fc1ffeb417ba431e74f59cac`, files `runtime/beos-vtable.c`,
 `runtime/beos-rtti.cc` and the slot resolver in `runtime/beos-crt0.s`.
 Local adaptations include signed destructor dispatch, constant RTTI records,

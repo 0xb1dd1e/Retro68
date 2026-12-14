@@ -1,18 +1,35 @@
 # GCC Patches for Retro68
 
-On BeOS, the experimental `-fmetrowerks-abi` option passes the Metrowerks
-hidden destructor flag, adapted from memsom’s `retro68-beos` commits
-`29a5c98c2007231beedc6034c178e4254db49225` and
-`7e2474ac19076cf8583b3180680cbe95a44b9cad`. Ordinary destruction passes 0.
-A virtual deleting destructor receives 2. A nonvirtual delete passes 0 to
-the destructor and calls operator delete separately. The default GCC ABI
-is unchanged. Tests cover explicit destruction, deletion and automatic
-object cleanup in `gcc/gcc/testsuite/gcc.target/powerpc/beos-mw-dtors*.C`.
+On BeOS, the experimental `-fmetrowerks-abi` option passes the hidden
+destructor argument using the call-lowering scheme in `memson/retro68-beos`
+commits `29a5c98c2007231beedc6034c178e4254db49225` and
+`7e2474ac19076cf8583b3180680cbe95a44b9cad`: GCC emits 0 for ordinary
+destruction and 2 for a virtual deleting destructor. A nonvirtual `delete`
+calls the ordinary destructor with 0, then calls `operator delete` separately.
+These are the values emitted by this GCC port. The separate native BString
+test checks signed flag handling, including -1; that test does not mean this
+compiler emits -1. The default GCC ABI is unchanged. GCC regressions cover
+explicit destruction, deletion and automatic object cleanup in
+`gcc/gcc/testsuite/g++.target/powerpc/beos-mw-dtors*.C`.
 
 The option also enables the vtable, layout and RTTI bridge described in
 `BEOS-MW-ABI.md`. BeOS XCOFF retains Itanium names. The driver selects the
-separate `libretrobeosmw.a` runtime only when the option is enabled.
-Native import-name translation and application validation are still pending.
+separate `libretrobeosmw.a` runtime only when the option is enabled. GCC can
+emit exact Metrowerks native import names through the `beos_mw_import`
+declaration attribute; SDK preparation adds reviewed bindings, and the GCC
+plugin prepass scans the remaining SDK declarations. The `beos-cxx.py` wrapper
+uses direct emission by default and verifies imported symbol providers and
+classes against the prepared SDK. `mw-rewrite.py` remains an optional
+compatibility path for APIs without a reviewed binding.
+
+The native import workflow and runtime bridge passed the five-probe SDK suite
+on a physical BeBox on 2026-12-14. Additional BeBox probes passed destruction
+of a GCC-derived BMessage through its primary native base and a secondary GCC
+base, and translated native secondary-table flag dispatch using a synthetic
+table, plus BFile/BDirectory native secondary-base
+metadata and offsets, shared-image init/term, and cross-image exceptions with
+add-on unload/reload. See `BEOS-MW-ABI.md` and the hardware verification notes
+for results and the tested scope.
 The companion host test `BeBoxTests/test_mw_destructor_flags.py` executes the
 extracted native BString destructor and checks flags `-1`, `0` and `1`.
 All three release its owned character buffer. Only `1` deallocates the
@@ -32,7 +49,7 @@ introduce such calls during optimization, including a `cexp` call for
 does not include libm, so a math program may need `-lm` only after enabling
 optimization.
 
-Memsom’s `retro68-beos` commit
+The `memson/retro68-beos` commit
 `c257e1b601cc8c523e8bd7b9f72386b8ae754a52` disables C99 libc capabilities
 for its libroot-based environment. That restriction was evaluated and left
 out of this branch because newlib supplies the functions. On 2026-12-12,

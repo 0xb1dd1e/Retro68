@@ -1,4 +1,4 @@
-/* Cross-image exception test, adapted from memsom's shared-unwinder suite. */
+/* Retro68 cross-image exception and add-on unload/reload probe. */
 #include <kernel/image.h>
 #include <stdio.h>
 #include <unistd.h>
